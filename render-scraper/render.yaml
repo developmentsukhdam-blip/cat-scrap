@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: gmaps-b2b-render-scraper
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: HOSTINGER_INGEST_URL
+        sync: false
+      - key: HOSTINGER_API_KEY
+        sync: false
+      - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: PYTHONUNBUFFERED
+        value: "1"
