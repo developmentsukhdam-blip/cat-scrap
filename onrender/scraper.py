@@ -114,46 +114,70 @@ async def scrape_target_leads(
 ) -> list[dict[str, Any]]:
     """
     Lightweight search + page extraction for up to max_results Indian B2B leads.
+    Uses Bing Search (with DuckDuckGo Lite fallback) since DuckDuckGo HTML often
+    blocks cloud datacenter IPs.
     """
     query = f"{keyword} {city} {state} India".strip()
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        )
+        ),
+        "Accept-Language": "en-IN,en;q=0.9",
     }
 
-    leads: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
-        try:
-            resp = await client.post(
-                "https://html.duckduckgo.com/html/",
-                data={"q": query},
-            )
-            if resp.status_code >= 400:
-                return []
-        except Exception as exc:
-            logger.warning("Search request failed: %s", exc)
-            return []
+    candidates: list[tuple[str, str, str]] = []  # (url, title, snippet)
 
-        soup = BeautifulSoup(resp.text, "html.parser")
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
+        # 1. Try Bing Search
+        try:
+            resp = await client.get(
+                "https://www.bing.com/search",
+                params={"q": query, "count": str(max_results)},
+            )
+            if resp.status_code < 400:
+                soup = BeautifulSoup(resp.text, "html.parser")
+                for li in soup.select("li.b_algo"):
+                    a_tag = li.select_one("h2 a")
+                    if not a_tag:
+                        continue
+                    href = a_tag.get("href", "")
+                    if not href.startswith("http"):
+                        continue
+                    title = _clean_text(a_tag.get_text(" ", strip=True))
+                    snip_el = li.select_one(".b_caption p")
+                    snippet = _clean_text(snip_el.get_text(" ", strip=True)) if snip_el else ""
+                    candidates.append((href, title, snippet))
+        except Exception as exc:
+            logger.warning("Bing search failed: %s", exc)
+
+        # 2. Fallback to DuckDuckGo Lite if Bing returned nothing
+        if not candidates:
+            try:
+                resp = await client.post(
+                    "https://lite.duckduckgo.com/lite/",
+                    data={"q": query},
+                )
+                if resp.status_code < 400:
+                    soup = BeautifulSoup(resp.text, "html.parser")
+                    for a_tag in soup.select("a.result-link"):
+                        href = _decode_ddg_url(a_tag.get("href", ""))
+                        if not href.startswith("http"):
+                            continue
+                        title = _clean_text(a_tag.get_text(" ", strip=True))
+                        candidates.append((href, title, ""))
+            except Exception as exc:
+                logger.warning("DDG Lite search failed: %s", exc)
+
+        leads: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
 
-        for result in soup.select(".result"):
+        for target_url, title, snippet in candidates:
             if len(leads) >= max_results:
                 break
-            link = result.select_one("a.result__a")
-            if not link:
-                continue
-            raw_href = link.get("href", "")
-            target_url = _decode_ddg_url(raw_href)
-            if not target_url.startswith("http") or target_url in seen_urls:
+            if target_url in seen_urls:
                 continue
             seen_urls.add(target_url)
-
-            title = _clean_text(link.get_text(" ", strip=True))
-            snippet_el = result.select_one(".result__snippet")
-            snippet = _clean_text(snippet_el.get_text(" ", strip=True)) if snippet_el else ""
 
             page_info = await fetch_website_text(client, target_url)
             raw_text = page_info["raw_scrape_text"] or snippet
