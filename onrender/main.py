@@ -98,7 +98,7 @@ async def root() -> JSONResponse:
         {
             "status": "ok",
             "service": "Outbound AI Sales Agent Worker",
-            "endpoints": ["/health", "/run-cycle?token=CRON_SECRET", "/webhook/reply"],
+            "endpoints": ["/health", "/run-cycle?token=replace-with-cron-secret", "/webhook/reply"],
         }
     )
 
