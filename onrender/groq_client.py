@@ -85,7 +85,9 @@ async def _chat_json(system_prompt: str, user_prompt: str) -> dict[str, Any]:
                     payload["model"] = "llama-3.1-8b-instant"
                     continue
 
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"Groq HTTP {resp.status_code}: {resp.text[:200]}")
+
                 content = resp.json()["choices"][0]["message"]["content"]
                 return json.loads(content)
 
