@@ -91,6 +91,18 @@ def _send_smtp_email(to_email: str, subject: str, body: str) -> bool:
     return True
 
 
+@app.get("/")
+async def root() -> JSONResponse:
+    """Root status endpoint."""
+    return JSONResponse(
+        {
+            "status": "ok",
+            "service": "Outbound AI Sales Agent Worker",
+            "endpoints": ["/health", "/run-cycle?token=CRON_SECRET", "/webhook/reply"],
+        }
+    )
+
+
 @app.get("/health")
 async def health() -> JSONResponse:
     """Fast 200 OK health check for Render."""
