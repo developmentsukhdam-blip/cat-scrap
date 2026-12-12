@@ -22,6 +22,7 @@ MIN_CALL_INTERVAL = 2.5
 
 _last_call_ts = 0.0
 _rate_lock = asyncio.Lock()
+_cached_model: str | None = None
 
 
 def _truncate_words(text: str, max_words: int = MAX_WORDS) -> str:
@@ -39,15 +40,35 @@ def _company_profile() -> str:
     ).strip()
 
 
+async def _discover_groq_model(client: httpx.AsyncClient, headers: dict[str, str]) -> str | None:
+    """Query Groq /v1/models to pick an active chat model for this API key."""
+    global _cached_model
+    try:
+        resp = await client.get("https://api.groq.com/openai/v1/models", headers=headers, timeout=10.0)
+        if resp.status_code == 200:
+            models = [m.get("id", "") for m in resp.json().get("data", []) if m.get("id")]
+            # Prefer llama/qwen/mixtral chat models, skip whisper/guard/tts
+            chat_models = [
+                m for m in models
+                if not any(skip in m.lower() for skip in ("whisper", "guard", "tts", "embed"))
+            ]
+            if chat_models:
+                _cached_model = chat_models[0]
+                return _cached_model
+    except Exception:
+        pass
+    return None
+
+
 async def _chat_json(system_prompt: str, user_prompt: str) -> dict[str, Any]:
     """Call Groq Chat Completions with 2.5s rate spacing and 429 exponential backoff."""
-    global _last_call_ts
+    global _last_call_ts, _cached_model
 
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GROQ_API_KEY is not configured")
 
-    model = os.getenv("GROQ_MODEL", DEFAULT_MODEL).strip().strip('"').strip("'") or DEFAULT_MODEL
+    model = _cached_model or os.getenv("GROQ_MODEL", DEFAULT_MODEL).strip().strip('"').strip("'") or DEFAULT_MODEL
 
     async with _rate_lock:
         now = asyncio.get_event_loop().time()
@@ -80,10 +101,12 @@ async def _chat_json(system_prompt: str, user_prompt: str) -> dict[str, Any]:
                     await asyncio.sleep(wait_s)
                     continue
 
-                if resp.status_code == 404 and payload["model"] != "llama-3.1-8b-instant":
-                    logger.warning("Groq 404 for model %s; falling back to llama-3.1-8b-instant", payload["model"])
-                    payload["model"] = "llama-3.1-8b-instant"
-                    continue
+                if resp.status_code == 404:
+                    discovered = await _discover_groq_model(client, headers)
+                    if discovered and discovered != payload["model"]:
+                        logger.warning("Groq 404 for %s; switching to %s", payload["model"], discovered)
+                        payload["model"] = discovered
+                        continue
 
                 if resp.status_code >= 400:
                     raise RuntimeError(f"Groq HTTP {resp.status_code}: {resp.text[:200]}")
