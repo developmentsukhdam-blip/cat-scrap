@@ -180,6 +180,10 @@ async def scrape_target_leads(
             seen_urls.add(target_url)
 
             page_info = await fetch_website_text(client, target_url)
+            # Only keep leads that have at least an email or phone number
+            if not page_info["email"] and not page_info["phone"]:
+                continue
+
             raw_text = page_info["raw_scrape_text"] or snippet
 
             leads.append(

@@ -47,12 +47,16 @@ async def _discover_groq_model(client: httpx.AsyncClient, headers: dict[str, str
         resp = await client.get("https://api.groq.com/openai/v1/models", headers=headers, timeout=10.0)
         if resp.status_code == 200:
             models = [m.get("id", "") for m in resp.json().get("data", []) if m.get("id")]
-            # Prefer llama/qwen/mixtral chat models, skip whisper/guard/tts
+            # Only pick standard text chat models (llama, qwen, mixtral, gemma, deepseek)
+            preferred_prefixes = ("llama", "meta-llama", "qwen", "mixtral", "gemma", "deepseek", "openai/")
             chat_models = [
                 m for m in models
-                if not any(skip in m.lower() for skip in ("whisper", "guard", "tts", "embed"))
+                if m.lower().startswith(preferred_prefixes)
+                and not any(skip in m.lower() for skip in ("whisper", "guard", "tts", "embed", "orpheus", "canopylabs"))
             ]
             if chat_models:
+                # Prefer 70b or 8b/instant llama models first
+                chat_models.sort(key=lambda m: (0 if "llama" in m.lower() else 1, m))
                 _cached_model = chat_models[0]
                 return _cached_model
     except Exception:
