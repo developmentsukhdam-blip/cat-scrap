@@ -47,7 +47,7 @@ async def _chat_json(system_prompt: str, user_prompt: str) -> dict[str, Any]:
     if not api_key:
         raise RuntimeError("GROQ_API_KEY is not configured")
 
-    model = os.getenv("GROQ_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+    model = os.getenv("GROQ_MODEL", DEFAULT_MODEL).strip().strip('"').strip("'") or DEFAULT_MODEL
 
     async with _rate_lock:
         now = asyncio.get_event_loop().time()
@@ -78,6 +78,11 @@ async def _chat_json(system_prompt: str, user_prompt: str) -> dict[str, Any]:
                     wait_s = 2 ** attempt
                     logger.warning("Groq 429 rate limit; backing off %ss", wait_s)
                     await asyncio.sleep(wait_s)
+                    continue
+
+                if resp.status_code == 404 and payload["model"] != "llama-3.1-8b-instant":
+                    logger.warning("Groq 404 for model %s; falling back to llama-3.1-8b-instant", payload["model"])
+                    payload["model"] = "llama-3.1-8b-instant"
                     continue
 
                 resp.raise_for_status()
