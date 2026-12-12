@@ -1,0 +1,16 @@
+# Environment files (never commit secrets)
+.env
+**/.env
+
+# SQLite databases
+*.sqlite
+*.sqlite3
+*.db
+*.wal
+*.shm
+
+# Python caches
+__pycache__/
+*.pyc
+.venv/
+venv/

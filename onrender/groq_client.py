@@ -1,0 +1,173 @@
+"""
+Groq Free API Client with rate-limit protection (2.5s spacing, 1,200-word cap,
+and exponential backoff on HTTP 429).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger("groq_client")
+
+GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+DEFAULT_MODEL = "llama-3.3-70b-versatile"
+MAX_WORDS = 1200
+MIN_CALL_INTERVAL = 2.5
+
+_last_call_ts = 0.0
+_rate_lock = asyncio.Lock()
+
+
+def _truncate_words(text: str, max_words: int = MAX_WORDS) -> str:
+    words = (text or "").split()
+    if len(words) <= max_words:
+        return text or ""
+    return " ".join(words[:max_words])
+
+
+def _company_profile() -> str:
+    return os.getenv(
+        "COMPANY_PROFILE",
+        "Indian manufacturer of physiotherapy, rehabilitation, and orthopedic medical equipment "
+        "offering factory-direct pricing, low MOQ, GST billing, and pan-India dispatch.",
+    ).strip()
+
+
+async def _chat_json(system_prompt: str, user_prompt: str) -> dict[str, Any]:
+    """Call Groq Chat Completions with 2.5s rate spacing and 429 exponential backoff."""
+    global _last_call_ts
+
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GROQ_API_KEY is not configured")
+
+    model = os.getenv("GROQ_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+
+    async with _rate_lock:
+        now = asyncio.get_event_loop().time()
+        elapsed = now - _last_call_ts
+        if elapsed < MIN_CALL_INTERVAL:
+            await asyncio.sleep(MIN_CALL_INTERVAL - elapsed)
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": model,
+            "temperature": 0.3,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": _truncate_words(user_prompt)},
+            ],
+        }
+
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for attempt in range(1, 5):
+                resp = await client.post(GROQ_ENDPOINT, headers=headers, json=payload)
+                _last_call_ts = asyncio.get_event_loop().time()
+
+                if resp.status_code == 429:
+                    wait_s = 2 ** attempt
+                    logger.warning("Groq 429 rate limit; backing off %ss", wait_s)
+                    await asyncio.sleep(wait_s)
+                    continue
+
+                resp.raise_for_status()
+                content = resp.json()["choices"][0]["message"]["content"]
+                return json.loads(content)
+
+        raise RuntimeError("Groq API rate-limited after retries")
+
+
+async def qualify_and_hook(lead_data: dict[str, Any]) -> dict[str, Any]:
+    """
+    Score buyer fit (1-10), classify buyer_type, and write a 1-sentence
+    personalized opening hook referencing their Indian city and niche.
+    """
+    system = (
+        f"You are a B2B sales qualification analyst for an Indian manufacturer: {_company_profile()} "
+        "Return strict JSON with keys: "
+        '"ai_score" (integer 1-10), '
+        '"buyer_type" (one of "dealer", "oem", "retailer", "irrelevant"), '
+        '"custom_hook" (1 concise sentence referencing their Indian city and business niche).'
+    )
+    user = (
+        f"Company: {lead_data.get('company_name')}\n"
+        f"City/State: {lead_data.get('city')}, {lead_data.get('state')}\n"
+        f"Website: {lead_data.get('website')}\n"
+        f"Scraped Info: {lead_data.get('raw_scrape_text', '')}"
+    )
+    res = await _chat_json(system, user)
+    score = max(1, min(10, int(res.get("ai_score", 1))))
+    btype = str(res.get("buyer_type", "irrelevant")).lower()
+    if btype not in ("dealer", "oem", "retailer", "irrelevant"):
+        btype = "irrelevant"
+    return {
+        "ai_score": score,
+        "buyer_type": btype,
+        "custom_hook": str(res.get("custom_hook", "")).strip(),
+    }
+
+
+async def draft_outreach(lead_data: dict[str, Any], step: int) -> dict[str, str]:
+    """
+    Write a concise, non-spammy B2B pitch highlighting factory-direct pricing,
+    MOQ, GST billing, and pan-India dispatch.
+    """
+    system = (
+        f"You are an outbound B2B sales rep for an Indian manufacturer: {_company_profile()} "
+        "Write a concise, non-spammy B2B message (under 110 words) highlighting factory-direct pricing, "
+        "flexible MOQ, proper GST billing, and pan-India dispatch. "
+        'Return strict JSON with keys: "subject" and "body".'
+    )
+    user = (
+        f"Follow-up Step: {step} (0 = initial outreach, 1-2 = polite follow-up)\n"
+        f"Company: {lead_data.get('company_name')}\n"
+        f"City: {lead_data.get('city')}\n"
+        f"Buyer Type: {lead_data.get('buyer_type')}\n"
+        f"Opening Hook: {lead_data.get('custom_hook')}"
+    )
+    res = await _chat_json(system, user)
+    return {
+        "subject": str(res.get("subject", f"Factory-direct supply for {lead_data.get('company_name')}")).strip(),
+        "body": str(res.get("body", "")).strip(),
+    }
+
+
+async def generate_reply(
+    lead_data: dict[str, Any],
+    chat_history: list[dict[str, Any]],
+    incoming_msg: str,
+) -> dict[str, str]:
+    """
+    Answer buyer questions about pricing, MOQ, samples, or specifications,
+    and ask for their GST/WhatsApp/call availability to close.
+    """
+    history_text = "\n".join(
+        f"[{m.get('direction', '').upper()}] {m.get('content', '')}"
+        for m in chat_history[-6:]
+    )
+    system = (
+        f"You are a helpful B2B sales manager for an Indian manufacturer: {_company_profile()} "
+        "Answer the buyer's questions about pricing, MOQ, samples, or specifications concisely, "
+        "and ask for their GST number, WhatsApp number, or call availability to share the catalog/quote. "
+        'Return strict JSON with keys: "subject" and "body".'
+    )
+    user = (
+        f"Company: {lead_data.get('company_name')} ({lead_data.get('city')})\n"
+        f"Recent History:\n{history_text}\n\n"
+        f"Latest Buyer Message:\n{incoming_msg}"
+    )
+    res = await _chat_json(system, user)
+    return {
+        "subject": str(res.get("subject", f"Re: {lead_data.get('company_name')} inquiry")).strip(),
+        "body": str(res.get("body", "")).strip(),
+    }

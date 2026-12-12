@@ -1,0 +1,254 @@
+<?php
+/**
+ * Hostinger REST API Gateway (?action=...)
+ * Protected by X-API-KEY header against API_KEY in config.php.
+ */
+
+declare(strict_types=1);
+
+header('Content-Type: application/json; charset=utf-8');
+
+require_once __DIR__ . '/db.php';
+
+$providedKey = $_SERVER['HTTP_X_API_KEY'] ?? '';
+if (!is_string($providedKey) || !hash_equals(API_KEY, $providedKey)) {
+    http_response_code(401);
+    echo json_encode(['ok' => false, 'error' => 'Unauthorized']);
+    exit;
+}
+
+$action = trim((string) ($_GET['action'] ?? ''));
+$pdo = get_db();
+
+function read_json_body(): array
+{
+    $raw = file_get_contents('php://input');
+    $data = json_decode($raw ?: '', true);
+    return is_array($data) ? $data : [];
+}
+
+switch ($action) {
+    case 'get_next_target':
+        $stmt = $pdo->query(
+            'SELECT id, city, state, keyword, last_scraped_at
+             FROM search_targets
+             WHERE status = "active"
+             ORDER BY last_scraped_at IS NOT NULL ASC, last_scraped_at ASC, id ASC
+             LIMIT 1'
+        );
+        $target = $stmt->fetch();
+        if (!$target) {
+            echo json_encode(['ok' => true, 'target' => null]);
+            exit;
+        }
+        $upd = $pdo->prepare('UPDATE search_targets SET last_scraped_at = CURRENT_TIMESTAMP WHERE id = :id');
+        $upd->execute([':id' => $target['id']]);
+        echo json_encode(['ok' => true, 'target' => $target]);
+        break;
+
+    case 'push_leads':
+        $body = read_json_body();
+        $leads = isset($body['leads']) && is_array($body['leads']) ? $body['leads'] : $body;
+        if (!is_array($leads)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'Expected JSON array of leads']);
+            exit;
+        }
+
+        $dupStmt = $pdo->prepare(
+            'SELECT id FROM leads
+             WHERE (:phone != "" AND phone = :phone)
+                OR (:email != "" AND LOWER(email) = LOWER(:email))
+                OR (:website != "" AND LOWER(website) = LOWER(:website))
+             LIMIT 1'
+        );
+        $insStmt = $pdo->prepare(
+            'INSERT INTO leads (
+                company_name, contact_name, phone, email, website,
+                city, state, raw_scrape_text, status
+            ) VALUES (
+                :company_name, :contact_name, :phone, :email, :website,
+                :city, :state, :raw_scrape_text, "new"
+            )'
+        );
+
+        $inserted = 0;
+        $skipped = 0;
+
+        $pdo->beginTransaction();
+        try {
+            foreach ($leads as $item) {
+                if (!is_array($item)) {
+                    continue;
+                }
+                $company = trim((string) ($item['company_name'] ?? ''));
+                if ($company === '') {
+                    continue;
+                }
+                $phone = trim((string) ($item['phone'] ?? ''));
+                $email = trim((string) ($item['email'] ?? ''));
+                $website = trim((string) ($item['website'] ?? ''));
+
+                if ($phone !== '' || $email !== '' || $website !== '') {
+                    $dupStmt->execute([
+                        ':phone' => $phone,
+                        ':email' => $email,
+                        ':website' => $website,
+                    ]);
+                    if ($dupStmt->fetchColumn() !== false) {
+                        $skipped++;
+                        continue;
+                    }
+                }
+
+                $insStmt->execute([
+                    ':company_name' => $company,
+                    ':contact_name' => trim((string) ($item['contact_name'] ?? '')),
+                    ':phone' => $phone,
+                    ':email' => $email,
+                    ':website' => $website,
+                    ':city' => trim((string) ($item['city'] ?? '')),
+                    ':state' => trim((string) ($item['state'] ?? '')),
+                    ':raw_scrape_text' => trim((string) ($item['raw_scrape_text'] ?? '')),
+                ]);
+                $inserted++;
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+            exit;
+        }
+
+        echo json_encode(['ok' => true, 'inserted' => $inserted, 'skipped' => $skipped]);
+        break;
+
+    case 'get_pending_leads':
+        $mode = trim((string) ($_GET['mode'] ?? 'qualify'));
+        if ($mode === 'outreach') {
+            $stmt = $pdo->query(
+                'SELECT * FROM leads
+                 WHERE status = "qualified"
+                    OR (status = "contacted"
+                        AND next_followup_at IS NOT NULL
+                        AND next_followup_at <= CURRENT_TIMESTAMP
+                        AND followup_step < 3)
+                 ORDER BY id ASC
+                 LIMIT 5'
+            );
+        } else {
+            $stmt = $pdo->query(
+                'SELECT * FROM leads
+                 WHERE status = "new"
+                 ORDER BY id ASC
+                 LIMIT 5'
+            );
+        }
+        echo json_encode(['ok' => true, 'leads' => $stmt->fetchAll()]);
+        break;
+
+    case 'update_lead':
+        $body = read_json_body();
+        $leadId = (int) ($body['id'] ?? 0);
+        if ($leadId <= 0) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'Missing lead id']);
+            exit;
+        }
+
+        $fields = [];
+        $params = [':id' => $leadId];
+        $allowedCols = ['ai_score', 'buyer_type', 'custom_hook', 'status', 'followup_step', 'next_followup_at', 'raw_scrape_text'];
+
+        foreach ($allowedCols as $col) {
+            if (array_key_exists($col, $body)) {
+                $fields[] = "{$col} = :{$col}";
+                $params[":{$col}"] = $body[$col];
+            }
+        }
+
+        if ($fields) {
+            $sql = 'UPDATE leads SET ' . implode(', ', $fields) . ' WHERE id = :id';
+            $pdo->prepare($sql)->execute($params);
+        }
+
+        if (!empty($body['message']) && is_array($body['message'])) {
+            $msg = $body['message'];
+            $msgStmt = $pdo->prepare(
+                'INSERT INTO messages (lead_id, channel, direction, content)
+                 VALUES (:lead_id, :channel, :direction, :content)'
+            );
+            $msgStmt->execute([
+                ':lead_id' => $leadId,
+                ':channel' => (string) ($msg['channel'] ?? 'email'),
+                ':direction' => (string) ($msg['direction'] ?? 'outbound'),
+                ':content' => (string) ($msg['content'] ?? ''),
+            ]);
+        }
+
+        echo json_encode(['ok' => true]);
+        break;
+
+    case 'log_inbound':
+        $body = read_json_body();
+        $leadId = (int) ($body['lead_id'] ?? 0);
+        $email = trim((string) ($body['email'] ?? ''));
+        $phone = trim((string) ($body['phone'] ?? ''));
+        $channel = trim((string) ($body['channel'] ?? 'email'));
+        $content = trim((string) ($body['content'] ?? ''));
+
+        if ($leadId <= 0) {
+            $findStmt = $pdo->prepare(
+                'SELECT id FROM leads
+                 WHERE (:email != "" AND LOWER(email) = LOWER(:email))
+                    OR (:phone != "" AND phone = :phone)
+                 LIMIT 1'
+            );
+            $findStmt->execute([':email' => $email, ':phone' => $phone]);
+            $leadId = (int) $findStmt->fetchColumn();
+        }
+
+        if ($leadId <= 0 || $content === '') {
+            http_response_code(404);
+            echo json_encode(['ok' => false, 'error' => 'Lead not found or empty content']);
+            exit;
+        }
+
+        // Stop-on-reply rule: clear next_followup_at and mark status = replied
+        $pdo->prepare(
+            'UPDATE leads SET status = "replied", next_followup_at = NULL WHERE id = :id'
+        )->execute([':id' => $leadId]);
+
+        $pdo->prepare(
+            'INSERT INTO messages (lead_id, channel, direction, content)
+             VALUES (:lead_id, :channel, "inbound", :content)'
+        )->execute([
+            ':lead_id' => $leadId,
+            ':channel' => $channel,
+            ':content' => $content,
+        ]);
+
+        $leadRow = $pdo->prepare('SELECT * FROM leads WHERE id = :id LIMIT 1');
+        $leadRow->execute([':id' => $leadId]);
+        $lead = $leadRow->fetch();
+
+        $histStmt = $pdo->prepare(
+            'SELECT channel, direction, content, created_at FROM messages WHERE lead_id = :id ORDER BY id ASC'
+        );
+        $histStmt->execute([':id' => $leadId]);
+
+        echo json_encode([
+            'ok' => true,
+            'lead' => $lead,
+            'history' => $histStmt->fetchAll(),
+        ]);
+        break;
+
+    default:
+        http_response_code(400);
+        echo json_encode(['ok' => false, 'error' => 'Unknown action']);
+        break;
+}

@@ -1,4 +1,14 @@
-# Block direct HTTP access to sensitive PHP files and SQLite database files
+# Block direct HTTP access to SQLite databases, .env, and internal PHP config
+<FilesMatch "\.(sqlite|sqlite3|db|wal|shm|env)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
 <FilesMatch "^(config\.php|db\.php)$">
     <IfModule mod_authz_core.c>
         Require all denied
@@ -9,15 +19,4 @@
     </IfModule>
 </FilesMatch>
 
-<FilesMatch "\.(sqlite|sqlite3|db|wal|shm)$">
-    <IfModule mod_authz_core.c>
-        Require all denied
-    </IfModule>
-    <IfModule !mod_authz_core.c>
-        Order allow,deny
-        Deny from all
-    </IfModule>
-</FilesMatch>
-
-# Disable directory browsing
 Options -Indexes
