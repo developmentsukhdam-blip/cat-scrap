@@ -123,21 +123,20 @@ def generate_probabilistic_query() -> dict[str, str]:
 
     roll = random.random()
     if roll < 0.45:
-        # Store type + city or pincode
+        # Store type + area/city (never raw pincode)
         kw = random.choice(STORE_TYPE_KEYWORDS)
         query = random.choice([
             f"{kw} in {city}",
-            f"{kw} near {pin}",
-            f"{kw} {area} {city}",
+            f"{kw} in {area} {city}",
+            f"{kw} near {area}",
         ])
     elif roll < 0.80:
-        # Product keyword + city/area/pincode
+        # Product keyword + area/city
         kw = random.choice(PRODUCT_KEYWORDS)
         query = random.choice([
             f"{kw} dealer in {city}",
-            f"{kw} supplier {city}",
-            f"{kw} near {pin}",
-            f"{kw} {area}",
+            f"{kw} supplier in {area} {city}",
+            f"{kw} shop in {area}",
         ])
     else:
         # Bulk / corporate / coworking buyers
