@@ -30,13 +30,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['admin_password'])) {
 $isAuthed = !empty($_SESSION['authed']);
 $pdo = get_db();
 
-if ($isAuthed && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'reset_db') {
-    $pdo->exec('DELETE FROM messages; DELETE FROM leads; DELETE FROM search_targets;');
-    $pdo->exec('DELETE FROM sqlite_sequence WHERE name IN ("messages", "leads", "search_targets");');
-    header('Location: index.php');
-    exit;
-}
-
 if ($isAuthed && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_target') {
     $city = trim((string) ($_POST['city'] ?? ''));
     $state = trim((string) ($_POST['state'] ?? ''));
@@ -111,13 +104,7 @@ if ($isAuthed) {
         <h1 class="text-xl font-bold text-white">Outbound AI Sales Agent</h1>
         <p class="text-xs text-slate-400">Hostinger SQLite Storage &amp; Conversation Viewer</p>
       </div>
-      <div class="flex items-center gap-2">
-        <form method="POST" onsubmit="return confirm('Delete all leads, messages, and targets?');">
-          <input type="hidden" name="action" value="reset_db" />
-          <button type="submit" class="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-xs text-white">Reset Data</button>
-        </form>
-        <a href="?logout=1" class="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300 hover:bg-slate-700">Logout</a>
-      </div>
+      <a href="?logout=1" class="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300 hover:bg-slate-700">Logout</a>
     </header>
 
     <!-- Add Search Target -->
