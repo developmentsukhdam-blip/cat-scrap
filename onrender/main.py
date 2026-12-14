@@ -6,12 +6,15 @@ All persistent state lives in Hostinger's SQLite via api.php.
 from __future__ import annotations
 
 import asyncio
+import email as email_lib
+import imaplib
 import logging
 import os
 import smtplib
 import time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import parseaddr
 from typing import Any
 
 import httpx
@@ -68,7 +71,7 @@ async def _hostinger_post(client: httpx.AsyncClient, action: str, payload: Any) 
     return resp.json()
 
 
-def _send_smtp_email(to_email: str, subject: str, body: str) -> bool:
+def _send_smtp_email(to_email: str, subject: str, body: str, html_body: str = "") -> bool:
     host = os.getenv("SMTP_HOST", "").strip()
     user = os.getenv("SMTP_USER", "").strip()
     password = os.getenv("SMTP_PASS", "").strip()
@@ -83,12 +86,69 @@ def _send_smtp_email(to_email: str, subject: str, body: str) -> bool:
     msg["To"] = to_email
     msg["Subject"] = subject
     msg.set_content(body)
+    if html_body:
+        msg.add_alternative(html_body, subtype="html")
 
     with smtplib.SMTP(host, port, timeout=10) as server:
         server.starttls()
         server.login(user, password)
         server.send_message(msg)
     return True
+
+
+def _fetch_unread_imap_replies(limit: int = 5) -> list[dict[str, str]]:
+    """Fetch up to `limit` UNSEEN emails from Hostinger IMAP inbox."""
+    host = os.getenv("IMAP_HOST", "").strip()
+    user = os.getenv("IMAP_USER", "").strip()
+    password = os.getenv("IMAP_PASS", "").strip()
+    port = int(os.getenv("IMAP_PORT", "993") or 993)
+
+    if not (host and user and password):
+        return []
+
+    replies: list[dict[str, str]] = []
+    mail = imaplib.IMAP4_SSL(host, port, timeout=10)
+    try:
+        mail.login(user, password)
+        mail.select("INBOX")
+        status, data = mail.search(None, "UNSEEN")
+        if status != "OK" or not data or not data[0]:
+            return []
+
+        msg_ids = data[0].split()[:limit]
+        for msg_id in msg_ids:
+            res, msg_data = mail.fetch(msg_id, "(RFC822)")
+            if res != "OK" or not msg_data or not msg_data[0]:
+                continue
+            raw_bytes = msg_data[0][1]
+            if not isinstance(raw_bytes, bytes):
+                continue
+            parsed = email_lib.message_from_bytes(raw_bytes)
+            _, sender_email = parseaddr(parsed.get("From", ""))
+            if not sender_email:
+                continue
+
+            body_text = ""
+            if parsed.is_multipart():
+                for part in parsed.walk():
+                    if part.get_content_type() == "text/plain" and "attachment" not in str(part.get("Content-Disposition", "")):
+                        payload = part.get_payload(decode=True)
+                        if payload:
+                            body_text = payload.decode("utf-8", errors="ignore").strip()
+                            break
+            else:
+                payload = parsed.get_payload(decode=True)
+                if payload:
+                    body_text = payload.decode("utf-8", errors="ignore").strip()
+
+            if body_text:
+                replies.append({"email": sender_email.lower(), "content": body_text[:2000]})
+    finally:
+        try:
+            mail.logout()
+        except Exception:
+            pass
+    return replies
 
 
 DASHBOARD_HTML = """<!DOCTYPE html>
@@ -252,6 +312,44 @@ async def health() -> JSONResponse:
     return JSONResponse({"status": "ok", "ram_mb": ram_mb})
 
 
+@app.get("/send-test-newsletter")
+async def send_test_newsletter(
+    token: str = Query(default=""),
+    to: str = Query(default="amarvcode@gmail.com"),
+) -> JSONResponse:
+    """Send a sample HTML newsletter for Height Adjustable Tables to test SMTP."""
+    expected = os.getenv("CRON_SECRET", "").strip()
+    if expected and token != expected:
+        raise HTTPException(status_code=401, detail="Invalid CRON_SECRET token")
+
+    html_sample = """<!DOCTYPE html>
+<html><body style="margin:0;padding:24px;background:#0f172a;font-family:Arial,sans-serif;color:#e2e8f0;">
+<div style="max-width:600px;margin:0 auto;background:#1e293b;border-radius:16px;overflow:hidden;border:1px solid #334155;">
+  <div style="background:linear-gradient(135deg,#0284c7,#0f172a);padding:28px;">
+    <span style="background:rgba(255,255,255,0.15);color:#e0f2fe;font-size:11px;font-weight:bold;padding:4px 10px;border-radius:999px;">FACTORY-DIRECT B2B &bull; ALLWAYS CREATIVE</span>
+    <h1 style="margin:12px 0 8px;font-size:24px;color:#fff;">Precision Height Adjustable Tables</h1>
+    <p style="margin:0;font-size:14px;color:#cbd5e1;">Direct from our Indian manufacturing unit &mdash; 18% GST billing &amp; pan-India dispatch.</p>
+  </div>
+  <div style="padding:24px;">
+    <p style="margin:0 0 12px;font-size:14px;"><strong>01. Electric Dual-Motor Table:</strong> 620-1270 mm, 120 kg load, 4-memory controller.</p>
+    <p style="margin:0 0 12px;font-size:14px;"><strong>02. Manual Crank Table:</strong> 700-1180 mm, 80 kg load, zero-power bevel-gear crank.</p>
+    <p style="margin:0 0 20px;font-size:14px;"><strong>03. Heavy-Duty Workstation:</strong> 650-1300 mm, 160 kg load, 3-stage telescopic steel.</p>
+    <a href="mailto:allways@fonestand.com?subject=Request%20Factory%20Price%20List" style="display:inline-block;background:#0284c7;color:#fff;text-decoration:none;font-weight:bold;font-size:14px;padding:12px 22px;border-radius:8px;">Request Factory Price List &amp; MOQ</a>
+  </div>
+</div></body></html>"""
+
+    ok = await asyncio.to_thread(
+        _send_smtp_email,
+        to,
+        "Allways Creative — Height Adjustable Tables (Factory-Direct B2B)",
+        "Allways Creative Height Adjustable Tables: Electric Dual-Motor, Manual Crank, and Heavy-Duty Workstation. Reply for factory-direct pricing & MOQ.",
+        html_sample,
+    )
+    if not ok:
+        raise HTTPException(status_code=500, detail="SMTP credentials not configured")
+    return JSONResponse({"ok": True, "sent_to": to})
+
+
 @app.get("/run-cycle")
 async def run_cycle(token: str = Query(default="")) -> JSONResponse:
     """
@@ -268,10 +366,49 @@ async def run_cycle(token: str = Query(default="")) -> JSONResponse:
         return JSONResponse({"ok": True, "skipped": "Cycle already running"})
 
     started = time.monotonic()
-    summary: dict[str, Any] = {"scraped": 0, "qualified": 0, "sent": 0, "errors": []}
+    summary: dict[str, Any] = {"scraped": 0, "qualified": 0, "sent": 0, "replies": 0, "errors": []}
 
     async with _cycle_lock:
         async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+            # 0. Check IMAP inbox for buyer replies
+            try:
+                unread = await asyncio.to_thread(_fetch_unread_imap_replies, 5)
+                for item in unread:
+                    try:
+                        inbound_res = await _hostinger_post(
+                            client,
+                            "log_inbound",
+                            {"email": item["email"], "channel": "email", "content": item["content"]},
+                        )
+                        lead = inbound_res.get("lead")
+                        if lead:
+                            reply = await groq_client.generate_reply(
+                                lead, inbound_res.get("history", []), item["content"]
+                            )
+                            await asyncio.to_thread(
+                                _send_smtp_email, lead["email"], reply["subject"], reply["body"]
+                            )
+                            await _hostinger_post(
+                                client,
+                                "update_lead",
+                                {
+                                    "id": lead["id"],
+                                    "status": "replied",
+                                    "next_followup_at": None,
+                                    "message": {
+                                        "channel": "email",
+                                        "direction": "outbound",
+                                        "content": f"Subject: {reply['subject']}\n\n{reply['body']}",
+                                    },
+                                },
+                            )
+                            summary["replies"] += 1
+                    except Exception:
+                        continue
+            except Exception as exc:
+                logger.warning("IMAP check error: %s", exc)
+                summary["errors"].append(f"imap: {exc}")
+
             # 1. Scrape 1 target
             try:
                 target_res = await _hostinger_get(client, "get_next_target")

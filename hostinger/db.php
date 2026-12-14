@@ -73,15 +73,25 @@ function get_db(): PDO
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_leads_followup ON leads(status, next_followup_at);');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_messages_lead ON messages(lead_id, id);');
 
-    // Seed default Indian manufacturing search targets if table is empty
+    // Seed default Indian furniture retail store search targets (with pincodes) if table is empty
     $count = (int) $pdo->query('SELECT COUNT(*) FROM search_targets')->fetchColumn();
     if ($count === 0) {
         $defaults = [
-            ['Mumbai', 'Maharashtra', 'physiotherapy equipment distributor'],
-            ['Pune', 'Maharashtra', 'rehabilitation equipment wholesaler'],
-            ['Ahmedabad', 'Gujarat', 'medical surgical equipment dealer'],
-            ['Delhi', 'Delhi', 'orthopedic rehabilitation supplier'],
-            ['Bengaluru', 'Karnataka', 'physiotherapy equipment distributor'],
+            ['Mumbai 400001', 'Maharashtra', 'furniture store'],
+            ['Delhi 110001', 'Delhi', 'office furniture dealer'],
+            ['Bengaluru 560001', 'Karnataka', 'furniture showroom'],
+            ['Pune 411001', 'Maharashtra', 'study table dealer'],
+            ['Ahmedabad 380001', 'Gujarat', 'furniture shop'],
+            ['Hyderabad 500001', 'Telangana', 'furniture store'],
+            ['Chennai 600001', 'Tamil Nadu', 'office furniture dealer'],
+            ['Kolkata 700001', 'West Bengal', 'furniture showroom'],
+            ['Jaipur 302001', 'Rajasthan', 'furniture store'],
+            ['Surat 395001', 'Gujarat', 'furniture dealer'],
+            ['Lucknow 226001', 'Uttar Pradesh', 'furniture showroom'],
+            ['Indore 452001', 'Madhya Pradesh', 'furniture store'],
+            ['Chandigarh 160001', 'Chandigarh', 'office furniture dealer'],
+            ['Nagpur 440001', 'Maharashtra', 'furniture shop'],
+            ['Kochi 682001', 'Kerala', 'furniture store'],
         ];
         $stmt = $pdo->prepare('INSERT INTO search_targets (city, state, keyword) VALUES (?, ?, ?)');
         foreach ($defaults as $row) {

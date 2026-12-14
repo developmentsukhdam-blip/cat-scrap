@@ -76,7 +76,7 @@ async def _fetch_limited_html(client: httpx.AsyncClient, url: str) -> str:
 
 
 async def fetch_website_text(client: httpx.AsyncClient, url: str) -> dict[str, str]:
-    """Fetch homepage text, email, and phone for a lead's website."""
+    """Fetch homepage (and /contact or /contact-us if needed) for text, email, and phone."""
     if not url:
         return {"raw_scrape_text": "", "email": "", "phone": ""}
     if not url.startswith(("http://", "https://")):
@@ -90,10 +90,32 @@ async def fetch_website_text(client: httpx.AsyncClient, url: str) -> dict[str, s
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
     text = _clean_text(soup.get_text(" ", strip=True))
+    email = _extract_email(html, soup)
+    phone = _extract_phone(text, soup)
+
+    # If no email on homepage, check /contact and /contact-us
+    if not email:
+        parsed = urlparse(url)
+        base_origin = f"{parsed.scheme}://{parsed.netloc}"
+        for suffix in ("/contact", "/contact-us"):
+            c_url = f"{base_origin}{suffix}"
+            if c_url.rstrip("/") == url.rstrip("/"):
+                continue
+            c_html = await _fetch_limited_html(client, c_url)
+            if not c_html:
+                continue
+            c_soup = BeautifulSoup(c_html, "html.parser")
+            email = _extract_email(c_html, c_soup)
+            if not phone:
+                c_text = _clean_text(c_soup.get_text(" ", strip=True))
+                phone = _extract_phone(c_text, c_soup)
+            if email:
+                break
+
     return {
         "raw_scrape_text": text[:3000],
-        "email": _extract_email(html, soup),
-        "phone": _extract_phone(text, soup),
+        "email": email,
+        "phone": phone,
     }
 
 

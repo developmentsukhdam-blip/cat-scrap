@@ -35,8 +35,9 @@ def _truncate_words(text: str, max_words: int = MAX_WORDS) -> str:
 def _company_profile() -> str:
     return os.getenv(
         "COMPANY_PROFILE",
-        "Indian manufacturer of physiotherapy, rehabilitation, and orthopedic medical equipment "
-        "offering factory-direct pricing, low MOQ, GST billing, and pan-India dispatch.",
+        "Allways Creative — Indian manufacturer of Heavy-Duty Scissor-Lift Height Adjustable Tables "
+        "(₹1,599/unit + 18% GST, MOQ 5 pcs, pan-India dispatch) supplying furniture retail stores, "
+        "showrooms, and dealers. Product & quote page: https://sukhdam.com/hostinger/products/height-adjustable-table.php",
     ).strip()
 
 
