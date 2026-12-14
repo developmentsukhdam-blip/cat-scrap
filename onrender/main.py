@@ -521,20 +521,54 @@ async def send_test_newsletter(
     """Send a sample HTML newsletter for Height Adjustable Tables to test email delivery."""
 
     html_sample = """<!DOCTYPE html>
-<html><body style="margin:0;padding:24px;background:#0f172a;font-family:Arial,sans-serif;color:#e2e8f0;">
-<div style="max-width:600px;margin:0 auto;background:#1e293b;border-radius:16px;overflow:hidden;border:1px solid #334155;">
-  <div style="background:linear-gradient(135deg,#0284c7,#0f172a);padding:28px;">
-    <span style="background:rgba(255,255,255,0.15);color:#e0f2fe;font-size:11px;font-weight:bold;padding:4px 10px;border-radius:999px;">FACTORY-DIRECT B2B &bull; ALLWAYS CREATIVE</span>
-    <h1 style="margin:12px 0 8px;font-size:24px;color:#fff;">Precision Height Adjustable Tables</h1>
-    <p style="margin:0;font-size:14px;color:#cbd5e1;">Direct from our Indian manufacturing unit &mdash; 18% GST billing &amp; pan-India dispatch.</p>
-  </div>
-  <div style="padding:24px;">
-    <p style="margin:0 0 12px;font-size:14px;"><strong>01. Electric Dual-Motor Table:</strong> 620-1270 mm, 120 kg load, 4-memory controller.</p>
-    <p style="margin:0 0 12px;font-size:14px;"><strong>02. Manual Crank Table:</strong> 700-1180 mm, 80 kg load, zero-power bevel-gear crank.</p>
-    <p style="margin:0 0 20px;font-size:14px;"><strong>03. Heavy-Duty Workstation:</strong> 650-1300 mm, 160 kg load, 3-stage telescopic steel.</p>
-    <a href="mailto:allways@fonestand.com?subject=Request%20Factory%20Price%20List" style="display:inline-block;background:#0284c7;color:#fff;text-decoration:none;font-weight:bold;font-size:14px;padding:12px 22px;border-radius:8px;">Request Factory Price List &amp; MOQ</a>
-  </div>
-</div></body></html>"""
+<html><body style="margin:0;padding:24px 10px;background:#f3f4f6;font-family:Arial,sans-serif;color:#111827;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center">
+<table role="presentation" width="620" cellspacing="0" cellpadding="0" style="max-width:620px;width:100%;">
+  <tr><td style="padding-bottom:12px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border-radius:18px;border:1px solid #e5e7eb;">
+      <tr><td style="padding:26px;">
+        <span style="display:inline-block;background:#fef2f2;color:#dc2626;font-size:11px;font-weight:bold;padding:5px 12px;border-radius:999px;border:1px solid #fecaca;">ALLWAYS CREATIVE &bull; INDIAN MANUFACTURER</span>
+        <h1 style="margin:14px 0 8px;font-size:26px;line-height:1.2;color:#111827;">Heavy-Duty Scissor-Lift<br/>Height Adjustable Table</h1>
+        <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#4b5563;">Factory-direct ergonomic &amp; multipurpose height adjustable table. <strong>&#8377;1,599/unit + 18% GST (MOQ 5 pcs)</strong>.</p>
+        <a href="https://sukhdam.com/hostinger/products/height-adjustable-table.php" style="display:inline-block;background:#dc2626;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:11px 22px;border-radius:10px;margin-right:8px;">View Product &rarr;</a>
+        <a href="mailto:merichair.com@gmail.com?subject=Quotation%20Request%20-%20Height%20Adjustable%20Table" style="display:inline-block;background:#111827;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:11px 20px;border-radius:10px;">Get Factory Quote</a>
+      </td></tr>
+    </table>
+  </td></tr>
+  <tr><td style="padding-bottom:12px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
+      <td width="58%" valign="top" style="padding-right:6px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
+          <tr><td><img src="https://sukhdam.com/hostinger/products/images/table-1.jpg" alt="Height Adjustable Table" width="350" style="display:block;width:100%;height:245px;object-fit:cover;" /></td></tr>
+        </table>
+      </td>
+      <td width="42%" valign="top" style="padding-left:6px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#111827;border-radius:18px;color:#fff;margin-bottom:12px;">
+          <tr><td style="padding:18px;"><div style="font-size:11px;color:#fca5a5;font-weight:bold;">B2B READY</div><div style="font-size:20px;font-weight:bold;margin:6px 0;">18% GST</div><div style="font-size:12px;color:#d1d5db;">Proper GST invoice + MOQ 5 pcs.</div></td></tr>
+        </table>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fef2f2;border-radius:18px;border:1px solid #fecaca;">
+          <tr><td style="padding:18px;"><div style="font-size:11px;color:#dc2626;font-weight:bold;">LOGISTICS</div><div style="font-size:18px;font-weight:bold;color:#111827;margin:6px 0;">Pan-India</div><div style="font-size:12px;color:#4b5563;">Safe flat-pack dispatch.</div></td></tr>
+        </table>
+      </td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="padding-bottom:12px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
+      <td width="50%" valign="top" style="padding-right:6px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
+          <tr><td><img src="https://sukhdam.com/hostinger/products/images/table-2.jpg" alt="Side View" width="300" style="display:block;width:100%;height:175px;object-fit:cover;" /></td></tr>
+          <tr><td style="padding:14px 16px;"><div style="font-size:13px;font-weight:bold;">Compact &amp; Portable</div><div style="font-size:12px;color:#6b7280;margin-top:3px;">Ideal for homes, clinics &amp; offices.</div></td></tr>
+        </table>
+      </td>
+      <td width="50%" valign="top" style="padding-left:6px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
+          <tr><td><img src="https://sukhdam.com/hostinger/products/images/table-3.jpg" alt="Frame Detail" width="300" style="display:block;width:100%;height:175px;object-fit:cover;" /></td></tr>
+          <tr><td style="padding:14px 16px;"><div style="font-size:13px;font-weight:bold;">Reinforced Steel Frame</div><div style="font-size:12px;color:#6b7280;margin-top:3px;">Precision-riveted scissor mechanism.</div></td></tr>
+        </table>
+      </td>
+    </tr></table>
+  </td></tr>
+</table></td></tr></table></body></html>"""
 
     try:
         ok = await asyncio.to_thread(
