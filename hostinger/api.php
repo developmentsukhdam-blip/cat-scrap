@@ -247,6 +247,42 @@ switch ($action) {
         ]);
         break;
 
+    case 'send_email':
+        $body = read_json_body();
+        $to = trim((string) ($body['to'] ?? ''));
+        $subject = trim((string) ($body['subject'] ?? ''));
+        $textBody = (string) ($body['body'] ?? '');
+        $htmlBody = (string) ($body['html_body'] ?? '');
+
+        if ($to === '' || !filter_var($to, FILTER_VALIDATE_EMAIL) || $subject === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'Invalid recipient or subject']);
+            exit;
+        }
+
+        $boundary = md5((string) microtime(true));
+        $headers = "From: Allways Creative <allways@fonestand.com>\r\n"
+                 . "Reply-To: allways@fonestand.com\r\n"
+                 . "MIME-Version: 1.0\r\n";
+
+        if ($htmlBody !== '') {
+            $headers .= "Content-Type: multipart/alternative; boundary=\"{$boundary}\"\r\n";
+            $message = "--{$boundary}\r\n"
+                     . "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
+                     . $textBody . "\r\n\r\n"
+                     . "--{$boundary}\r\n"
+                     . "Content-Type: text/html; charset=UTF-8\r\n\r\n"
+                     . $htmlBody . "\r\n\r\n"
+                     . "--{$boundary}--";
+        } else {
+            $headers .= "Content-Type: text/plain; charset=UTF-8\r\n";
+            $message = $textBody;
+        }
+
+        $sent = @mail($to, $subject, $message, $headers);
+        echo json_encode(['ok' => $sent]);
+        break;
+
     default:
         http_response_code(400);
         echo json_encode(['ok' => false, 'error' => 'Unknown action']);

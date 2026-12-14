@@ -276,11 +276,27 @@ def _send_smtp_email(to_email: str, subject: str, body: str, html_body: str = ""
     if html_body:
         msg.add_alternative(html_body, subtype="html")
 
-    with smtplib.SMTP(host, port, timeout=10) as server:
-        server.starttls()
-        server.login(user, password)
-        server.send_message(msg)
-    return True
+    try:
+        with smtplib.SMTP(host, port, timeout=8) as server:
+            server.starttls()
+            server.login(user, password)
+            server.send_message(msg)
+        return True
+    except OSError:
+        # Render Free Tier blocks outbound SMTP ports (25/465/587); relay via Hostinger HTTPS API
+        base = os.getenv("HOSTINGER_API_URL", "").strip()
+        api_key = os.getenv("HOSTINGER_API_KEY", "").strip()
+        if not (base and api_key):
+            raise
+        sep = "&" if "?" in base else "?"
+        resp = httpx.post(
+            f"{base}{sep}action=send_email",
+            headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+            json={"to": to_email, "subject": subject, "body": body, "html_body": html_body},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        return bool(resp.json().get("ok"))
 
 
 def _fetch_unread_imap_replies(limit: int = 5) -> list[dict[str, str]]:
