@@ -530,7 +530,7 @@ async def send_test_newsletter(
         <span style="display:inline-block;background:#fef2f2;color:#dc2626;font-size:11px;font-weight:bold;padding:5px 12px;border-radius:999px;border:1px solid #fecaca;">ALLWAYS CREATIVE &bull; INDIAN MANUFACTURER</span>
         <h1 style="margin:14px 0 8px;font-size:26px;line-height:1.2;color:#111827;">Heavy-Duty Scissor-Lift<br/>Height Adjustable Table</h1>
         <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#4b5563;">Factory-direct ergonomic &amp; multipurpose height adjustable table. <strong>&#8377;1,599/unit + 18% GST (MOQ 5 pcs)</strong>.</p>
-        <a href="https://sukhdam.com/hostinger/products/height-adjustable-table.php" style="display:inline-block;background:#dc2626;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:11px 22px;border-radius:10px;margin-right:8px;">View Product &rarr;</a>
+        <a href="https://fonestand.com/hostinger/products/height-adjustable-table.php" style="display:inline-block;background:#dc2626;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:11px 22px;border-radius:10px;margin-right:8px;">View Product &rarr;</a>
         <a href="mailto:merichair.com@gmail.com?subject=Quotation%20Request%20-%20Height%20Adjustable%20Table" style="display:inline-block;background:#111827;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:11px 20px;border-radius:10px;">Get Factory Quote</a>
       </td></tr>
     </table>
@@ -539,7 +539,7 @@ async def send_test_newsletter(
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
       <td width="58%" valign="top" style="padding-right:6px;">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
-          <tr><td><img src="https://sukhdam.com/hostinger/products/images/table-1.jpg" alt="Height Adjustable Table" width="350" style="display:block;width:100%;height:245px;object-fit:cover;" /></td></tr>
+          <tr><td><img src="https://fonestand.com/hostinger/products/images/table-1.jpg" alt="Height Adjustable Table" width="350" style="display:block;width:100%;height:245px;object-fit:cover;" /></td></tr>
         </table>
       </td>
       <td width="42%" valign="top" style="padding-left:6px;">
@@ -556,13 +556,13 @@ async def send_test_newsletter(
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
       <td width="50%" valign="top" style="padding-right:6px;">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
-          <tr><td><img src="https://sukhdam.com/hostinger/products/images/table-2.jpg" alt="Side View" width="300" style="display:block;width:100%;height:175px;object-fit:cover;" /></td></tr>
+          <tr><td><img src="https://fonestand.com/hostinger/products/images/table-2.jpg" alt="Side View" width="300" style="display:block;width:100%;height:175px;object-fit:cover;" /></td></tr>
           <tr><td style="padding:14px 16px;"><div style="font-size:13px;font-weight:bold;">Compact &amp; Portable</div><div style="font-size:12px;color:#6b7280;margin-top:3px;">Ideal for homes, clinics &amp; offices.</div></td></tr>
         </table>
       </td>
       <td width="50%" valign="top" style="padding-left:6px;">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
-          <tr><td><img src="https://sukhdam.com/hostinger/products/images/table-3.jpg" alt="Frame Detail" width="300" style="display:block;width:100%;height:175px;object-fit:cover;" /></td></tr>
+          <tr><td><img src="https://fonestand.com/hostinger/products/images/table-3.jpg" alt="Frame Detail" width="300" style="display:block;width:100%;height:175px;object-fit:cover;" /></td></tr>
           <tr><td style="padding:14px 16px;"><div style="font-size:13px;font-weight:bold;">Reinforced Steel Frame</div><div style="font-size:12px;color:#6b7280;margin-top:3px;">Precision-riveted scissor mechanism.</div></td></tr>
         </table>
       </td>

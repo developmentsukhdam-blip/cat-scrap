@@ -37,7 +37,7 @@ def _company_profile() -> str:
         "COMPANY_PROFILE",
         "Allways Creative — Indian manufacturer of Heavy-Duty Scissor-Lift Height Adjustable Tables "
         "(₹1,599/unit + 18% GST, MOQ 5 pcs, pan-India dispatch) supplying furniture retail stores, "
-        "showrooms, and dealers. Product & quote page: https://sukhdam.com/hostinger/products/height-adjustable-table.php",
+        "showrooms, and dealers. Product & quote page: https://fonestand.com/hostinger/products/height-adjustable-table.php",
     ).strip()
 
 
