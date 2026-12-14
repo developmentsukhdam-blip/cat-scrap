@@ -420,6 +420,20 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
     </section>
 
+    <!-- Test Email -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <h2 class="text-base font-semibold text-white">Send Test Newsletter</h2>
+      <div class="flex flex-col sm:flex-row gap-3">
+        <input id="testEmailInput" type="email" value="amarvcode@gmail.com" placeholder="Recipient email"
+          class="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500" />
+        <button id="testEmailBtn" type="button"
+          class="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-semibold text-white transition disabled:opacity-50">
+          Send Test Email
+        </button>
+      </div>
+      <p id="testEmailMsg" class="text-xs text-slate-400"></p>
+    </section>
+
     <section id="errorsBox" class="hidden bg-rose-950/40 border border-rose-800/60 rounded-xl p-4 space-y-1">
       <h3 class="text-xs font-semibold text-rose-300 uppercase">Last Error</h3>
       <p id="errorsText" class="text-xs text-rose-200"></p>
@@ -427,6 +441,23 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </div>
 
   <script>
+    document.getElementById('testEmailBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('testEmailBtn');
+      const msg = document.getElementById('testEmailMsg');
+      const to = document.getElementById('testEmailInput').value.trim();
+      btn.disabled = true;
+      msg.textContent = 'Sending...';
+      try {
+        const res = await fetch(`/send-test-newsletter?to=${encodeURIComponent(to)}`);
+        const data = await res.json();
+        msg.textContent = data.ok ? `Sent to ${data.sent_to}` : `Error: ${data.error || 'Failed'}`;
+      } catch (err) {
+        msg.textContent = 'Network error: ' + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     async function refreshHealth() {
       try {
         const res = await fetch('/health');
@@ -485,13 +516,9 @@ async def health() -> JSONResponse:
 
 @app.get("/send-test-newsletter")
 async def send_test_newsletter(
-    token: str = Query(default=""),
     to: str = Query(default="amarvcode@gmail.com"),
 ) -> JSONResponse:
-    """Send a sample HTML newsletter for Height Adjustable Tables to test SMTP."""
-    expected = os.getenv("CRON_SECRET", "").strip()
-    if expected and token != expected:
-        raise HTTPException(status_code=401, detail="Invalid CRON_SECRET token")
+    """Send a sample HTML newsletter for Height Adjustable Tables to test email delivery."""
 
     html_sample = """<!DOCTYPE html>
 <html><body style="margin:0;padding:24px;background:#0f172a;font-family:Arial,sans-serif;color:#e2e8f0;">
@@ -526,17 +553,13 @@ async def send_test_newsletter(
 
 
 @app.get("/run-cycle")
-async def run_cycle(token: str = Query(default="")) -> JSONResponse:
+async def run_cycle() -> JSONResponse:
     """
     Execute one lightweight batch cycle (< 25s):
     1. Scrape 1 target (city, keyword) -> push_leads
     2. Qualify up to 5 'new' leads via Groq
     3. Send outreach/follow-up for up to 5 'qualified'/due leads
     """
-    expected = os.getenv("CRON_SECRET", "").strip()
-    if expected and token != expected:
-        raise HTTPException(status_code=401, detail="Invalid CRON_SECRET token")
-
     if _cycle_lock.locked():
         return JSONResponse({"ok": True, "skipped": "Cycle already running"})
 
