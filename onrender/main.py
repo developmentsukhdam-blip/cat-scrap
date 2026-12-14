@@ -493,15 +493,19 @@ async def send_test_newsletter(
   </div>
 </div></body></html>"""
 
-    ok = await asyncio.to_thread(
-        _send_smtp_email,
-        to,
-        "Allways Creative — Height Adjustable Tables (Factory-Direct B2B)",
-        "Allways Creative Height Adjustable Tables: Electric Dual-Motor, Manual Crank, and Heavy-Duty Workstation. Reply for factory-direct pricing & MOQ.",
-        html_sample,
-    )
+    try:
+        ok = await asyncio.to_thread(
+            _send_smtp_email,
+            to,
+            "Allways Creative — Height Adjustable Tables (Factory-Direct B2B)",
+            "Allways Creative Height Adjustable Tables: Scissor-Lift Height Adjustable Table (₹1,599/unit + 18% GST, MOQ 5 pcs). Reply for factory-direct pricing.",
+            html_sample,
+        )
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
     if not ok:
-        raise HTTPException(status_code=500, detail="SMTP credentials not configured")
+        return JSONResponse({"ok": False, "error": "SMTP credentials not configured in Render Environment"}, status_code=500)
     return JSONResponse({"ok": True, "sent_to": to})
 
 
