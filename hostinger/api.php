@@ -261,8 +261,10 @@ switch ($action) {
         }
 
         $boundary = md5((string) microtime(true));
-        $headers = "From: Allways Creative <allways@fonestand.com>\r\n"
-                 . "Reply-To: allways@fonestand.com\r\n"
+        $headers = "From: Allways Creative <" . SMTP_USER . ">\r\n"
+                 . "To: <{$to}>\r\n"
+                 . "Subject: {$subject}\r\n"
+                 . "Reply-To: " . SMTP_USER . "\r\n"
                  . "MIME-Version: 1.0\r\n";
 
         if ($htmlBody !== '') {
@@ -279,8 +281,42 @@ switch ($action) {
             $message = $textBody;
         }
 
-        $sent = @mail($to, $subject, $message, $headers);
-        echo json_encode(['ok' => $sent]);
+        $rawEmail = $headers . "\r\n" . $message;
+        $smtpOk = false;
+        $sock = @stream_socket_client('ssl://' . SMTP_HOST . ':' . SMTP_PORT, $errno, $errstr, 12);
+        if ($sock) {
+            $read = static function () use ($sock): string {
+                $out = '';
+                while ($line = fgets($sock, 515)) {
+                    $out .= $line;
+                    if (substr($line, 3, 1) === ' ') {
+                        break;
+                    }
+                }
+                return $out;
+            };
+            $cmd = static function (string $c) use ($sock, $read): string {
+                fwrite($sock, $c . "\r\n");
+                return $read();
+            };
+            $read(); // greeting
+            $cmd('EHLO ' . ($_SERVER['HTTP_HOST'] ?? 'localhost'));
+            $cmd('AUTH LOGIN');
+            $cmd(base64_encode(SMTP_USER));
+            $authRes = $cmd(base64_encode(SMTP_PASS));
+            if (strpos($authRes, '235') === 0) {
+                $cmd('MAIL FROM:<' . SMTP_USER . '>');
+                $cmd('RCPT TO:<' . $to . '>');
+                $cmd('DATA');
+                fwrite($sock, str_replace("\n.", "\n..", $rawEmail) . "\r\n.\r\n");
+                $dataRes = $read();
+                $smtpOk = strpos($dataRes, '250') === 0;
+            }
+            $cmd('QUIT');
+            fclose($sock);
+        }
+
+        echo json_encode(['ok' => $smtpOk]);
         break;
 
     default:
