@@ -43,12 +43,14 @@ if ($isAuthed && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '
 }
 
 if ($isAuthed) {
-    $statusFilter = trim((string) ($_GET['status'] ?? ''));
+    $statusFilter = trim((string) ($_GET['status'] ?? 'actioned'));
     $viewLeadId = (int) ($_GET['lead_id'] ?? 0);
 
     $targets = $pdo->query('SELECT * FROM search_targets ORDER BY id DESC LIMIT 50')->fetchAll();
 
-    if ($statusFilter !== '') {
+    if ($statusFilter === 'actioned') {
+        $leads = $pdo->query('SELECT * FROM leads WHERE status IN ("replied", "closed") ORDER BY id DESC LIMIT 100')->fetchAll();
+    } elseif ($statusFilter !== '' && $statusFilter !== 'all') {
         $stmt = $pdo->prepare('SELECT * FROM leads WHERE status = ? ORDER BY id DESC LIMIT 100');
         $stmt->execute([$statusFilter]);
         $leads = $stmt->fetchAll();
@@ -166,10 +168,10 @@ if ($isAuthed) {
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="text-base font-semibold text-white">Leads (<?= count($leads) ?>)</h2>
         <div class="flex flex-wrap gap-1.5 text-xs">
-          <?php foreach (['', 'new', 'qualified', 'contacted', 'replied', 'closed', 'disqualified'] as $st): ?>
-            <a href="?status=<?= urlencode($st) ?>"
-               class="px-2.5 py-1 rounded-lg <?= $statusFilter === $st ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300' ?>">
-              <?= $st === '' ? 'All' : ucfirst($st) ?>
+          <?php foreach (['actioned' => 'Replied / Actioned', 'all' => 'All', 'new' => 'New', 'qualified' => 'Qualified', 'contacted' => 'Contacted', 'replied' => 'Replied', 'closed' => 'Closed', 'disqualified' => 'Disqualified'] as $stKey => $stLabel): ?>
+            <a href="?status=<?= urlencode($stKey) ?>"
+               class="px-2.5 py-1 rounded-lg <?= $statusFilter === $stKey ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300' ?>">
+              <?= htmlspecialchars($stLabel, ENT_QUOTES, 'UTF-8') ?>
             </a>
           <?php endforeach; ?>
         </div>

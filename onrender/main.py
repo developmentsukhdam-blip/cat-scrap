@@ -12,10 +12,11 @@ import logging
 import os
 import smtplib
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import parseaddr
-from typing import Any
+from typing import Any, AsyncIterator
 
 import httpx
 import psutil
@@ -25,7 +26,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 import groq_client
-from scraper import fetch_website_text, scrape_target_leads
+from scraper import fetch_website_text, generate_probabilistic_query, scrape_target_leads
 
 load_dotenv()
 
@@ -35,8 +36,194 @@ logging.basicConfig(
 )
 logger = logging.getLogger("onrender_worker")
 
-app = FastAPI(title="Outbound AI Sales Agent Worker", version="1.0.0")
 _cycle_lock = asyncio.Lock()
+_auto_task: asyncio.Task[None] | None = None
+_agent_state: dict[str, Any] = {
+    "status": "Starting...",
+    "last_query": "",
+    "total_scraped": 0,
+    "total_qualified": 0,
+    "total_sent": 0,
+    "total_replies": 0,
+    "last_error": "",
+}
+
+
+async def _run_one_iteration() -> dict[str, Any]:
+    """Execute one scrape -> qualify -> 1-email-per-minute outreach + IMAP reply check."""
+    summary: dict[str, Any] = {"scraped": 0, "qualified": 0, "sent": 0, "replies": 0, "errors": []}
+
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        # 0. Check IMAP inbox for buyer replies
+        try:
+            unread = await asyncio.to_thread(_fetch_unread_imap_replies, 5)
+            for item in unread:
+                try:
+                    inbound_res = await _hostinger_post(
+                        client,
+                        "log_inbound",
+                        {"email": item["email"], "channel": "email", "content": item["content"]},
+                    )
+                    lead = inbound_res.get("lead")
+                    if lead:
+                        reply = await groq_client.generate_reply(
+                            lead, inbound_res.get("history", []), item["content"]
+                        )
+                        await asyncio.to_thread(
+                            _send_smtp_email, lead["email"], reply["subject"], reply["body"]
+                        )
+                        await _hostinger_post(
+                            client,
+                            "update_lead",
+                            {
+                                "id": lead["id"],
+                                "status": "replied",
+                                "next_followup_at": None,
+                                "message": {
+                                    "channel": "email",
+                                    "direction": "outbound",
+                                    "content": f"Subject: {reply['subject']}\n\n{reply['body']}",
+                                },
+                            },
+                        )
+                        summary["replies"] += 1
+                        _agent_state["total_replies"] += 1
+                except Exception:
+                    continue
+        except Exception as exc:
+            logger.warning("IMAP check error: %s", exc)
+            summary["errors"].append(f"imap: {exc}")
+
+        # 1. Probabilistic search using india_pincodes.json
+        try:
+            target = generate_probabilistic_query()
+            _agent_state["last_query"] = target["keyword"]
+            scraped = await scrape_target_leads(
+                city=target["city"],
+                state=target["state"],
+                keyword=target["keyword"],
+                max_results=10,
+            )
+            if scraped:
+                push_res = await _hostinger_post(client, "push_leads", {"leads": scraped})
+                ins = int(push_res.get("inserted", 0))
+                summary["scraped"] = ins
+                _agent_state["total_scraped"] += ins
+        except Exception as exc:
+            logger.warning("Target scrape step error: %s", exc)
+            summary["errors"].append(f"scrape: {exc}")
+
+        # 2. Qualify up to 5 'new' leads via Groq
+        try:
+            pending = (await _hostinger_get(client, "get_pending_leads", "&mode=qualify")).get("leads", [])
+            for lead in pending:
+                if len((lead.get("raw_scrape_text") or "")) < 100 and lead.get("website"):
+                    info = await fetch_website_text(client, lead["website"])
+                    lead["raw_scrape_text"] = info["raw_scrape_text"]
+
+                q = await groq_client.qualify_and_hook(lead)
+                new_status = (
+                    "qualified"
+                    if q["ai_score"] >= 6 and q["buyer_type"] != "irrelevant"
+                    else "disqualified"
+                )
+                await _hostinger_post(
+                    client,
+                    "update_lead",
+                    {
+                        "id": lead["id"],
+                        "ai_score": q["ai_score"],
+                        "buyer_type": q["buyer_type"],
+                        "custom_hook": q["custom_hook"],
+                        "status": new_status,
+                        "raw_scrape_text": lead.get("raw_scrape_text", ""),
+                    },
+                )
+                summary["qualified"] += 1
+                _agent_state["total_qualified"] += 1
+        except Exception as exc:
+            logger.warning("Qualification step error: %s", exc)
+            summary["errors"].append(f"qualify: {exc}")
+
+        # 3. Send outreach 1 email per minute
+        try:
+            outreach_leads = (await _hostinger_get(client, "get_pending_leads", "&mode=outreach")).get("leads", [])
+            for lead in outreach_leads:
+                if not lead.get("email"):
+                    continue
+                step = int(lead.get("followup_step") or 0)
+                draft = await groq_client.draft_outreach(lead, step)
+                sent_ok = False
+                try:
+                    sent_ok = await asyncio.to_thread(
+                        _send_smtp_email, lead["email"], draft["subject"], draft["body"]
+                    )
+                except Exception as exc:
+                    logger.warning("SMTP send failed: %s", exc)
+
+                if sent_ok:
+                    next_step = step + 1
+                    next_followup = (
+                        (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
+                        if next_step < 3
+                        else None
+                    )
+                    await _hostinger_post(
+                        client,
+                        "update_lead",
+                        {
+                            "id": lead["id"],
+                            "status": "contacted",
+                            "followup_step": next_step,
+                            "next_followup_at": next_followup,
+                            "message": {
+                                "channel": "email",
+                                "direction": "outbound",
+                                "content": f"Subject: {draft['subject']}\n\n{draft['body']}",
+                            },
+                        },
+                    )
+                    summary["sent"] += 1
+                    _agent_state["total_sent"] += 1
+                    # Rate limit: 1 email = 1 minute
+                    await asyncio.sleep(60)
+        except Exception as exc:
+            logger.warning("Outreach step error: %s", exc)
+            summary["errors"].append(f"outreach: {exc}")
+
+    return summary
+
+
+async def auto_sales_loop() -> None:
+    """Autonomous background loop; restarts automatically after 5 minutes on any error."""
+    await asyncio.sleep(5)
+    while True:
+        try:
+            _agent_state["status"] = "Running"
+            _agent_state["last_error"] = ""
+            res = await _run_one_iteration()
+            if res["errors"]:
+                _agent_state["last_error"] = " | ".join(res["errors"])
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.exception("Auto-agent crashed; restarting in 5 minutes")
+            _agent_state["status"] = "Recovering (restarting in 5 min)"
+            _agent_state["last_error"] = str(exc)
+            await asyncio.sleep(300)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    global _auto_task
+    _auto_task = asyncio.create_task(auto_sales_loop())
+    yield
+    if _auto_task and not _auto_task.done():
+        _auto_task.cancel()
+
+
+app = FastAPI(title="Outbound AI Sales Agent Worker", version="2.0.0", lifespan=lifespan)
 
 
 def _hostinger_headers() -> dict[str, str]:
@@ -187,21 +374,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
     </section>
 
-    <!-- Run Cycle Control -->
-    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
-      <h2 class="text-base font-semibold text-white">Run Sales Cycle</h2>
-      <div class="flex flex-col sm:flex-row gap-3">
-        <input id="tokenInput" type="password" placeholder="Enter CRON_SECRET"
-          class="flex-1 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500" />
-        <button id="runBtn" type="button"
-          class="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-semibold text-white transition disabled:opacity-50">
-          Run Cycle Now
-        </button>
+    <!-- Auto-Agent Status -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-2">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-semibold text-white">Autonomous Agent</h2>
+        <span id="agentStatus" class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-300">Running</span>
       </div>
-      <p id="statusMsg" class="text-xs text-slate-400">Ready.</p>
+      <p id="statusMsg" class="text-xs text-slate-400">Auto-started on deploy. Sending 1 email/minute across India pincodes.</p>
+      <p id="lastQuery" class="text-xs font-mono text-sky-300 truncate"></p>
     </section>
 
-    <!-- Last Cycle Results -->
+    <!-- Live Totals -->
     <section class="grid grid-cols-2 sm:grid-cols-4 gap-3">
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
         <span class="text-xs text-slate-400">Scraped</span>
@@ -216,70 +399,42 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         <p id="resSent" class="text-2xl font-bold text-sky-400 mt-1">0</p>
       </div>
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <span class="text-xs text-slate-400">Elapsed</span>
-        <p id="resElapsed" class="text-2xl font-bold text-slate-200 mt-1">0s</p>
+        <span class="text-xs text-slate-400">Auto-Replies</span>
+        <p id="resReplies" class="text-2xl font-bold text-amber-300 mt-1">0</p>
       </div>
     </section>
 
     <section id="errorsBox" class="hidden bg-rose-950/40 border border-rose-800/60 rounded-xl p-4 space-y-1">
-      <h3 class="text-xs font-semibold text-rose-300 uppercase">Cycle Errors</h3>
-      <ul id="errorsList" class="text-xs text-rose-200 list-disc list-inside space-y-1"></ul>
+      <h3 class="text-xs font-semibold text-rose-300 uppercase">Last Error</h3>
+      <p id="errorsText" class="text-xs text-rose-200"></p>
     </section>
   </div>
 
   <script>
-    const tokenInput = document.getElementById('tokenInput');
-    const runBtn = document.getElementById('runBtn');
-    const statusMsg = document.getElementById('statusMsg');
-    const errorsBox = document.getElementById('errorsBox');
-    const errorsList = document.getElementById('errorsList');
-
-    tokenInput.value = localStorage.getItem('cron_secret') || '';
-
     async function refreshHealth() {
       try {
         const res = await fetch('/health');
         const data = await res.json();
         document.getElementById('ramBadge').textContent = `RAM: ${data.ram_mb} / 512 MB`;
+        const ag = data.agent || {};
+        document.getElementById('agentStatus').textContent = ag.status || 'Running';
+        document.getElementById('lastQuery').textContent = ag.last_query ? `Query: ${ag.last_query}` : '';
+        document.getElementById('resScraped').textContent = ag.total_scraped ?? 0;
+        document.getElementById('resQualified').textContent = ag.total_qualified ?? 0;
+        document.getElementById('resSent').textContent = ag.total_sent ?? 0;
+        document.getElementById('resReplies').textContent = ag.total_replies ?? 0;
+        const errBox = document.getElementById('errorsBox');
+        if (ag.last_error) {
+          errBox.classList.remove('hidden');
+          document.getElementById('errorsText').textContent = ag.last_error;
+        } else {
+          errBox.classList.add('hidden');
+        }
       } catch {}
     }
 
-    runBtn.addEventListener('click', async () => {
-      const token = tokenInput.value.trim();
-      localStorage.setItem('cron_secret', token);
-      runBtn.disabled = true;
-      runBtn.textContent = 'Running...';
-      statusMsg.textContent = 'Scraping, qualifying with Groq, and sending outreach...';
-      errorsBox.classList.add('hidden');
-      errorsList.innerHTML = '';
-
-      try {
-        const res = await fetch(`/run-cycle?token=${encodeURIComponent(token)}`);
-        const data = await res.json();
-        if (!res.ok) {
-          statusMsg.textContent = data.detail || 'Error running cycle';
-        } else {
-          document.getElementById('resScraped').textContent = data.scraped ?? 0;
-          document.getElementById('resQualified').textContent = data.qualified ?? 0;
-          document.getElementById('resSent').textContent = data.sent ?? 0;
-          document.getElementById('resElapsed').textContent = `${data.elapsed_s ?? 0}s`;
-          statusMsg.textContent = data.skipped ? data.skipped : 'Cycle completed.';
-          if (data.errors && data.errors.length) {
-            errorsBox.classList.remove('hidden');
-            errorsList.innerHTML = data.errors.map(e => `<li>${e}</li>`).join('');
-          }
-        }
-      } catch (err) {
-        statusMsg.textContent = 'Network error: ' + err.message;
-      } finally {
-        runBtn.disabled = false;
-        runBtn.textContent = 'Run Cycle Now';
-        refreshHealth();
-      }
-    });
-
     refreshHealth();
-    setInterval(refreshHealth, 10000);
+    setInterval(refreshHealth, 5000);
   </script>
 </body>
 </html>
@@ -307,9 +462,9 @@ async def root() -> HTMLResponse:
 
 @app.get("/health")
 async def health() -> JSONResponse:
-    """Fast 200 OK health check for Render."""
+    """Fast 200 OK health check for Render + live auto-agent state."""
     ram_mb = round(psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024), 1)
-    return JSONResponse({"status": "ok", "ram_mb": ram_mb})
+    return JSONResponse({"status": "ok", "ram_mb": ram_mb, "agent": _agent_state})
 
 
 @app.get("/send-test-newsletter")

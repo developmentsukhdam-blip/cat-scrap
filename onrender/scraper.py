@@ -5,7 +5,11 @@ Designed to keep Render worker RAM well under 300 MB.
 
 from __future__ import annotations
 
+import gc
+import json
 import logging
+import os
+import random
 import re
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
@@ -22,6 +26,125 @@ IGNORED_EMAILS = (
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js",
     "sentry", "wixpress", "example.com", "domain.com", "w3.org", "schema.org",
 )
+
+PRODUCT_KEYWORDS: tuple[str, ...] = (
+    "height adjustable table",
+    "height adjustable desk",
+    "sit stand desk",
+    "standing desk",
+    "electric standing desk",
+    "motorized adjustable desk",
+    "manual crank adjustable table",
+    "ergonomic table",
+    "ergonomic desk",
+    "adjustable study table",
+    "adjustable laptop table",
+    "height adjustable computer table",
+    "height adjustable office table",
+    "dual motor standing desk",
+    "adjustable desk frame",
+    "standing desk frame",
+    "electric table lift",
+    "desk legs",
+)
+
+STORE_TYPE_KEYWORDS: tuple[str, ...] = (
+    "office furniture dealer",
+    "office furniture showroom",
+    "ergonomic furniture store",
+    "ergonomic office chair and desk shop",
+    "computer table dealer",
+    "modular furniture showroom",
+    "home office furniture store",
+    "gaming furniture store",
+    "study furniture shop",
+    "commercial furniture supplier",
+    "workstation furniture dealer",
+    "furniture wholesaler",
+    "furniture distributor",
+)
+
+BUYER_BULK_KEYWORDS: tuple[str, ...] = (
+    "office interior contractor",
+    "corporate furniture supplier",
+    "co-working space furniture supplier",
+    "furniture for IT offices",
+    "coworking space setup vendors",
+)
+
+_PINCODE_LOCATIONS: list[tuple[str, str, str, str]] = []  # (pincode, city/district, state, area)
+
+
+def load_pincode_locations() -> list[tuple[str, str, str, str]]:
+    """Load india_pincodes.json once into a compact list of tuples to save RAM."""
+    global _PINCODE_LOCATIONS
+    if _PINCODE_LOCATIONS:
+        return _PINCODE_LOCATIONS
+
+    json_path = os.path.join(os.path.dirname(__file__), "india_pincodes.json")
+    if not os.path.exists(json_path):
+        logger.warning("india_pincodes.json not found; using fallback cities")
+        _PINCODE_LOCATIONS = [
+            ("400001", "Mumbai", "Maharashtra", "Fort"),
+            ("110001", "New Delhi", "Delhi", "Connaught Place"),
+            ("560001", "Bengaluru", "Karnataka", "MG Road"),
+            ("411001", "Pune", "Maharashtra", "Camp"),
+            ("380001", "Ahmedabad", "Gujarat", "Lal Darwaja"),
+        ]
+        return _PINCODE_LOCATIONS
+
+    with open(json_path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    compact: list[tuple[str, str, str, str]] = []
+    for pin, info in raw.items():
+        if not isinstance(info, dict):
+            continue
+        district = str(info.get("district") or "").title().strip()
+        state = str(info.get("state") or "").title().strip()
+        areas = info.get("areas") or []
+        area_name = ""
+        if areas and isinstance(areas[0], dict):
+            area_name = re.sub(r"\b(SO|BO|HO)\b", "", str(areas[0].get("name") or "")).strip()
+        if district:
+            compact.append((str(pin), district, state, area_name or district))
+
+    del raw
+    gc.collect()
+    _PINCODE_LOCATIONS = compact
+    logger.info("Loaded %d Indian pincode locations", len(_PINCODE_LOCATIONS))
+    return _PINCODE_LOCATIONS
+
+
+def generate_probabilistic_query() -> dict[str, str]:
+    """Pick a random Indian pincode/city/area and combine with weighted search patterns."""
+    locations = load_pincode_locations()
+    pin, city, state, area = random.choice(locations)
+
+    roll = random.random()
+    if roll < 0.45:
+        # Store type + city or pincode
+        kw = random.choice(STORE_TYPE_KEYWORDS)
+        query = random.choice([
+            f"{kw} in {city}",
+            f"{kw} near {pin}",
+            f"{kw} {area} {city}",
+        ])
+    elif roll < 0.80:
+        # Product keyword + city/area/pincode
+        kw = random.choice(PRODUCT_KEYWORDS)
+        query = random.choice([
+            f"{kw} dealer in {city}",
+            f"{kw} supplier {city}",
+            f"{kw} near {pin}",
+            f"{kw} {area}",
+        ])
+    else:
+        # Bulk / corporate / coworking buyers
+        kw = random.choice(BUYER_BULK_KEYWORDS)
+        query = f"{kw} in {city}"
+
+    return {"city": city, "state": state, "pincode": pin, "keyword": query}
 
 
 def _clean_text(text: str | None) -> str:
