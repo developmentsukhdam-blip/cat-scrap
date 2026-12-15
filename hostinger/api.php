@@ -20,6 +20,14 @@ function read_json_body(): array
 }
 
 switch ($action) {
+    case '':
+        echo json_encode([
+            'ok' => true,
+            'status' => 'ready',
+            'actions' => ['get_next_target', 'push_leads', 'get_pending_leads', 'update_lead', 'log_inbound', 'send_email'],
+        ]);
+        break;
+
     case 'get_next_target':
         $stmt = $pdo->query(
             'SELECT id, city, state, keyword, last_scraped_at

@@ -234,7 +234,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Outbound AI Sales Agent Worker", version="2.0.0", lifespan=lifespan)
 
 
-DEFAULT_HOSTINGER_API_URL = "https://fonestand.com/hostinger/api.php"
+DEFAULT_HOSTINGER_API_URL = "https://fonestand.com/public/hostinger/api.php"
 
 
 def _hostinger_base_url() -> str:
