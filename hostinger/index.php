@@ -43,10 +43,21 @@ if ($isAuthed && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '
 }
 
 if ($isAuthed) {
-    $statusFilter = trim((string) ($_GET['status'] ?? 'actioned'));
+    $statusFilter = trim((string) ($_GET['status'] ?? 'all'));
     $viewLeadId = (int) ($_GET['lead_id'] ?? 0);
 
     $targets = $pdo->query('SELECT * FROM search_targets ORDER BY id DESC LIMIT 50')->fetchAll();
+
+    $statusCounts = [];
+    $totalLeadsCount = 0;
+    foreach ($pdo->query('SELECT status, COUNT(*) AS cnt FROM leads GROUP BY status')->fetchAll() as $cntRow) {
+        $stName = (string) $cntRow['status'];
+        $cntVal = (int) $cntRow['cnt'];
+        $statusCounts[$stName] = $cntVal;
+        $totalLeadsCount += $cntVal;
+    }
+    $statusCounts['all'] = $totalLeadsCount;
+    $statusCounts['actioned'] = ($statusCounts['replied'] ?? 0) + ($statusCounts['closed'] ?? 0);
 
     if ($statusFilter === 'actioned') {
         $leads = $pdo->query('SELECT * FROM leads WHERE status IN ("replied", "closed") ORDER BY id DESC LIMIT 100')->fetchAll();
@@ -168,10 +179,10 @@ if ($isAuthed) {
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="text-base font-semibold text-white">Leads (<?= count($leads) ?>)</h2>
         <div class="flex flex-wrap gap-1.5 text-xs">
-          <?php foreach (['actioned' => 'Replied / Actioned', 'all' => 'All', 'new' => 'New', 'qualified' => 'Qualified', 'contacted' => 'Contacted', 'replied' => 'Replied', 'closed' => 'Closed', 'disqualified' => 'Disqualified'] as $stKey => $stLabel): ?>
+          <?php foreach (['all' => 'All', 'new' => 'New', 'qualified' => 'Qualified', 'contacted' => 'Contacted', 'actioned' => 'Replied / Actioned', 'replied' => 'Replied', 'closed' => 'Closed', 'disqualified' => 'Disqualified'] as $stKey => $stLabel): ?>
             <a href="?status=<?= urlencode($stKey) ?>"
                class="px-2.5 py-1 rounded-lg <?= $statusFilter === $stKey ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300' ?>">
-              <?= htmlspecialchars($stLabel, ENT_QUOTES, 'UTF-8') ?>
+              <?= htmlspecialchars($stLabel, ENT_QUOTES, 'UTF-8') ?> (<?= (int) ($statusCounts[$stKey] ?? 0) ?>)
             </a>
           <?php endforeach; ?>
         </div>

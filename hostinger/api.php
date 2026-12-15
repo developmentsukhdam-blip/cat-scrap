@@ -1,7 +1,6 @@
 <?php
 /**
  * Hostinger REST API Gateway (?action=...)
- * Protected by X-API-KEY header against API_KEY in config.php.
  */
 
 declare(strict_types=1);
@@ -9,13 +8,6 @@ declare(strict_types=1);
 header('Content-Type: application/json; charset=utf-8');
 
 require_once __DIR__ . '/db.php';
-
-$providedKey = $_SERVER['HTTP_X_API_KEY'] ?? '';
-if (!is_string($providedKey) || !hash_equals(API_KEY, $providedKey)) {
-    http_response_code(401);
-    echo json_encode(['ok' => false, 'error' => 'Unauthorized']);
-    exit;
-}
 
 $action = trim((string) ($_GET['action'] ?? ''));
 $pdo = get_db();

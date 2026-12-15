@@ -16,6 +16,75 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($name === '' || $phone === '' || $qty === '') {
         $quoteError = 'Please fill in your Name, Phone/WhatsApp, and Quantity.';
     } else {
+        $dbSaved = false;
+        try {
+            require_once __DIR__ . '/../db.php';
+            $pdo = get_db();
+            $findStmt = $pdo->prepare(
+                'SELECT id FROM leads
+                 WHERE (:phone != "" AND phone = :phone)
+                    OR (:email != "" AND LOWER(email) = LOWER(:email))
+                 LIMIT 1'
+            );
+            $findStmt->execute([':phone' => $phone, ':email' => $email]);
+            $leadId = (int) $findStmt->fetchColumn();
+
+            if ($leadId > 0) {
+                $pdo->prepare(
+                    'UPDATE leads
+                     SET status = "replied",
+                         next_followup_at = NULL,
+                         contact_name = CASE WHEN contact_name = "" THEN :contact_name ELSE contact_name END,
+                         phone = CASE WHEN phone = "" THEN :phone ELSE phone END,
+                         email = CASE WHEN email = "" THEN :email ELSE email END
+                     WHERE id = :id'
+                )->execute([
+                    ':contact_name' => $name,
+                    ':phone' => $phone,
+                    ':email' => $email,
+                    ':id' => $leadId,
+                ]);
+            } else {
+                $pdo->prepare(
+                    'INSERT INTO leads (
+                        company_name, contact_name, phone, email, city,
+                        ai_score, buyer_type, custom_hook, status
+                    ) VALUES (
+                        :company_name, :contact_name, :phone, :email, :city,
+                        10, "inbound", :custom_hook, "replied"
+                    )'
+                )->execute([
+                    ':company_name' => $company !== '' ? $company : $name,
+                    ':contact_name' => $name,
+                    ':phone' => $phone,
+                    ':email' => $email,
+                    ':city' => $city,
+                    ':custom_hook' => "Inbound quote request: {$qty} pcs",
+                ]);
+                $leadId = (int) $pdo->lastInsertId();
+            }
+
+            if ($leadId > 0) {
+                $msgText = "Inbound Quote Request ({$qty} pcs)\n"
+                         . "Name: {$name}\n"
+                         . "Company: {$company}\n"
+                         . "Phone: {$phone}\n"
+                         . "Email: {$email}\n"
+                         . "Delivery: {$city}\n"
+                         . "Notes: {$notes}";
+                $pdo->prepare(
+                    'INSERT INTO messages (lead_id, channel, direction, content)
+                     VALUES (:lead_id, "webform", "inbound", :content)'
+                )->execute([
+                    ':lead_id' => $leadId,
+                    ':content' => $msgText,
+                ]);
+                $dbSaved = true;
+            }
+        } catch (Throwable $e) {
+            // Do not block email notification if SQLite logging fails
+        }
+
         $to = 'merichair.com@gmail.com';
         $subject = "New B2B Quotation Request: {$qty} pcs - Height Adjustable Table ({$name})";
         $body = "New Quotation Request from Allways Creative Product Page\n\n"
@@ -33,7 +102,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $headers .= "Content-Type: text/plain; charset=UTF-8\r\n";
 
-        if (@mail($to, $subject, $body, $headers)) {
+        if (@mail($to, $subject, $body, $headers) || $dbSaved) {
             $quoteSent = true;
         } else {
             $quoteError = 'Could not send email automatically. Please email merichair.com@gmail.com directly.';

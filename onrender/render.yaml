@@ -11,10 +11,6 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.9
       - key: HOSTINGER_API_URL
-        sync: false
-      - key: HOSTINGER_API_KEY
-        sync: false
-      - key: CRON_SECRET
-        sync: false
+        value: https://fonestand.com/hostinger/api.php
       - key: GROQ_API_KEY
         sync: false

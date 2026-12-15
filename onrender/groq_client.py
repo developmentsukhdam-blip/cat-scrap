@@ -116,7 +116,11 @@ async def _chat_json(system_prompt: str, user_prompt: str) -> dict[str, Any]:
                 if resp.status_code >= 400:
                     raise RuntimeError(f"Groq HTTP {resp.status_code}: {resp.text[:200]}")
 
-                content = resp.json()["choices"][0]["message"]["content"]
+                content = resp.json()["choices"][0]["message"]["content"].strip()
+                if content.startswith("```"):
+                    content = content.strip("`")
+                    if content.startswith("json"):
+                        content = content[4:].lstrip()
                 return json.loads(content)
 
         raise RuntimeError("Groq API rate-limited after retries")
@@ -141,7 +145,11 @@ async def qualify_and_hook(lead_data: dict[str, Any]) -> dict[str, Any]:
         f"Scraped Info: {lead_data.get('raw_scrape_text', '')}"
     )
     res = await _chat_json(system, user)
-    score = max(1, min(10, int(res.get("ai_score", 1))))
+    try:
+        raw_score = int(round(float(res.get("ai_score") or 1)))
+    except (TypeError, ValueError):
+        raw_score = 1
+    score = max(1, min(10, raw_score))
     btype = str(res.get("buyer_type", "irrelevant")).lower()
     if btype not in ("dealer", "oem", "retailer", "irrelevant"):
         btype = "irrelevant"
