@@ -24,7 +24,7 @@ switch ($action) {
         echo json_encode([
             'ok' => true,
             'status' => 'ready',
-            'actions' => ['get_next_target', 'push_leads', 'get_pending_leads', 'update_lead', 'log_inbound', 'send_email'],
+            'actions' => ['get_next_target', 'push_leads', 'get_pending_leads', 'update_lead', 'log_inbound', 'send_email', 'get_stats', 'search_web'],
         ]);
         break;
 
@@ -317,6 +317,81 @@ switch ($action) {
         }
 
         echo json_encode(['ok' => $smtpOk]);
+        break;
+
+    case 'get_stats':
+        $statsRow = $pdo->query(
+            'SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN status IN ("qualified", "contacted", "replied", "closed") THEN 1 ELSE 0 END) AS qualified,
+                SUM(CASE WHEN status IN ("contacted", "replied", "closed") THEN 1 ELSE 0 END) AS sent,
+                SUM(CASE WHEN status IN ("replied", "closed") THEN 1 ELSE 0 END) AS replied
+             FROM leads'
+        )->fetch();
+        echo json_encode([
+            'ok' => true,
+            'total' => (int) ($statsRow['total'] ?? 0),
+            'qualified' => (int) ($statsRow['qualified'] ?? 0),
+            'sent' => (int) ($statsRow['sent'] ?? 0),
+            'replied' => (int) ($statsRow['replied'] ?? 0),
+        ]);
+        break;
+
+    case 'search_web':
+        $body = read_json_body();
+        $query = trim((string) ($_GET['q'] ?? $body['q'] ?? ''));
+        if ($query === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'Missing q']);
+            exit;
+        }
+        $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+        $httpFetch = static function (string $url, ?array $postFields = null) use ($ua): array {
+            if (function_exists('curl_init')) {
+                $ch = curl_init($url);
+                curl_setopt_array($ch, [
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_FOLLOWLOCATION => true,
+                    CURLOPT_TIMEOUT => 12,
+                    CURLOPT_HTTPHEADER => ['Accept-Language: en-IN,en;q=0.9'],
+                    CURLOPT_USERAGENT => $ua,
+                ]);
+                if ($postFields !== null) {
+                    curl_setopt($ch, CURLOPT_POST, true);
+                    curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($postFields));
+                }
+                $html = (string) curl_exec($ch);
+                $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                curl_close($ch);
+                return ['status' => $code, 'html' => substr($html, 0, 524288)];
+            }
+            $opts = [
+                'http' => [
+                    'method' => $postFields !== null ? 'POST' : 'GET',
+                    'header' => "User-Agent: {$ua}\r\nAccept-Language: en-IN,en;q=0.9\r\n"
+                              . ($postFields !== null ? "Content-Type: application/x-www-form-urlencoded\r\n" : ''),
+                    'content' => $postFields !== null ? http_build_query($postFields) : '',
+                    'timeout' => 12,
+                    'ignore_errors' => true,
+                ],
+            ];
+            $html = (string) @file_get_contents($url, false, stream_context_create($opts));
+            return ['status' => $html !== '' ? 200 : 0, 'html' => substr($html, 0, 524288)];
+        };
+
+        $res = $httpFetch('https://lite.duckduckgo.com/lite/', ['q' => $query, 'kl' => 'in-en']);
+        $engine = 'ddg_lite';
+        if ($res['status'] !== 200 || strpos($res['html'], 'result-link') === false) {
+            $braveUrl = 'https://search.brave.com/search?q=' . rawurlencode($query);
+            $res = $httpFetch($braveUrl);
+            $engine = 'brave';
+        }
+        echo json_encode([
+            'ok' => $res['status'] === 200,
+            'engine' => $engine,
+            'status' => $res['status'],
+            'html' => $res['html'],
+        ], JSON_INVALID_UTF8_IGNORE);
         break;
 
     default:

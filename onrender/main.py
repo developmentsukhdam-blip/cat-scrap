@@ -26,7 +26,12 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 import groq_client
-from scraper import fetch_website_text, generate_probabilistic_query, scrape_target_leads
+from scraper import (
+    fetch_website_text,
+    generate_probabilistic_query,
+    get_last_search_error,
+    scrape_target_leads,
+)
 
 load_dotenv()
 
@@ -103,6 +108,7 @@ async def _run_one_iteration() -> dict[str, Any]:
                 state=target["state"],
                 keyword=target["keyword"],
                 max_results=10,
+                hostinger_url=_hostinger_base_url(),
             )
             logger.info("Scrape query=%r -> found=%d", target["keyword"], len(scraped))
             if scraped:
@@ -112,6 +118,10 @@ async def _run_one_iteration() -> dict[str, Any]:
                 logger.info("push_leads inserted=%d skipped=%d", ins, skipped)
                 summary["scraped"] = ins
                 _agent_state["total_scraped"] += ins
+            else:
+                search_err = get_last_search_error()
+                if search_err:
+                    summary["errors"].append(f"search: {search_err}")
         except Exception as exc:
             logger.warning("Target scrape step error: %s", exc)
             summary["errors"].append(f"scrape: {exc}")
@@ -196,6 +206,17 @@ async def _run_one_iteration() -> dict[str, Any]:
         except Exception as exc:
             logger.warning("Outreach step error: %s", exc)
             summary["errors"].append(f"outreach: {exc}")
+
+        # 4. Sync persistent totals from Hostinger SQLite
+        try:
+            stats = await _hostinger_get(client, "get_stats")
+            if stats.get("ok"):
+                _agent_state["total_scraped"] = int(stats.get("total", _agent_state["total_scraped"]))
+                _agent_state["total_qualified"] = int(stats.get("qualified", _agent_state["total_qualified"]))
+                _agent_state["total_sent"] = int(stats.get("sent", _agent_state["total_sent"]))
+                _agent_state["total_replies"] = int(stats.get("replied", _agent_state["total_replies"]))
+        except Exception:
+            pass
 
     return summary
 
@@ -659,10 +680,15 @@ async def run_cycle() -> JSONResponse:
                         state=target.get("state", ""),
                         keyword=target.get("keyword", ""),
                         max_results=10,
+                        hostinger_url=_hostinger_base_url(),
                     )
                     if scraped:
                         push_res = await _hostinger_post(client, "push_leads", {"leads": scraped})
                         summary["scraped"] = push_res.get("inserted", 0)
+                    else:
+                        search_err = get_last_search_error()
+                        if search_err:
+                            summary["errors"].append(f"search: {search_err}")
             except Exception as exc:
                 logger.warning("Target scrape step error: %s", exc)
                 summary["errors"].append(f"scrape: {exc}")

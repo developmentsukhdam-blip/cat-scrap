@@ -93,6 +93,44 @@ BUYER_BULK_KEYWORDS: tuple[str, ...] = (
 )
 
 _PINCODE_LOCATIONS: list[tuple[str, str, str, str]] = []  # (pincode, city/district, state, area)
+_LAST_SEARCH_ERROR: str = ""
+
+MAJOR_CITIES: tuple[tuple[str, str, str], ...] = (
+    ("400001", "Mumbai", "Maharashtra"),
+    ("110001", "New Delhi", "Delhi"),
+    ("560001", "Bengaluru", "Karnataka"),
+    ("500001", "Hyderabad", "Telangana"),
+    ("600001", "Chennai", "Tamil Nadu"),
+    ("411001", "Pune", "Maharashtra"),
+    ("380001", "Ahmedabad", "Gujarat"),
+    ("700001", "Kolkata", "West Bengal"),
+    ("395001", "Surat", "Gujarat"),
+    ("302001", "Jaipur", "Rajasthan"),
+    ("226001", "Lucknow", "Uttar Pradesh"),
+    ("452001", "Indore", "Madhya Pradesh"),
+    ("160001", "Chandigarh", "Chandigarh"),
+    ("440001", "Nagpur", "Maharashtra"),
+    ("682001", "Kochi", "Kerala"),
+    ("641001", "Coimbatore", "Tamil Nadu"),
+    ("390001", "Vadodara", "Gujarat"),
+    ("201301", "Noida", "Uttar Pradesh"),
+    ("122001", "Gurugram", "Haryana"),
+    ("141001", "Ludhiana", "Punjab"),
+    ("530001", "Visakhapatnam", "Andhra Pradesh"),
+    ("800001", "Patna", "Bihar"),
+    ("462001", "Bhopal", "Madhya Pradesh"),
+    ("751001", "Bhubaneswar", "Odisha"),
+    ("360001", "Rajkot", "Gujarat"),
+    ("422001", "Nashik", "Maharashtra"),
+    ("208001", "Kanpur", "Uttar Pradesh"),
+    ("695001", "Thiruvananthapuram", "Kerala"),
+    ("625001", "Madurai", "Tamil Nadu"),
+    ("520001", "Vijayawada", "Andhra Pradesh"),
+)
+
+
+def get_last_search_error() -> str:
+    return _LAST_SEARCH_ERROR
 
 
 def load_pincode_locations() -> list[tuple[str, str, str, str]]:
@@ -137,14 +175,18 @@ def load_pincode_locations() -> list[tuple[str, str, str, str]]:
 
 
 def generate_probabilistic_query() -> dict[str, str]:
-    """Pick a random Indian pincode/city/area and combine with weighted search patterns."""
-    locations = load_pincode_locations()
-    pin, city, state, area = random.choice(locations)
+    """Pick an Indian city/pincode and combine with weighted B2B furniture search patterns."""
+    if random.random() < 0.65:
+        pin, city, state = random.choice(MAJOR_CITIES)
+        area = city
+    else:
+        locations = load_pincode_locations()
+        pin, city, state, area = random.choice(locations)
 
     roll = random.random()
-    if roll < 0.55:
+    if roll < 0.60:
         kw = random.choice(STORE_TYPE_KEYWORDS)
-        query = f"{kw} in {city}" if random.random() < 0.75 else f"{kw} in {area} {city}"
+        query = f"{kw} in {city}" if area == city or random.random() < 0.8 else f"{kw} in {area} {city}"
     elif roll < 0.85:
         kw = random.choice(PRODUCT_KEYWORDS)
         query = f"{kw} dealer in {city}"
@@ -330,10 +372,15 @@ def _decode_ddg_url(href: str) -> str:
 
 
 def _is_skipped_url(url: str) -> bool:
+    lower = url.lower()
+    if lower.endswith((".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp", ".ico", ".css", ".js", ".woff", ".woff2", ".pdf")):
+        return True
     netloc = urlparse(url).netloc.lower()
     if not netloc:
         return True
     if any(netloc.endswith(tld) for tld in SKIP_TLDS):
+        return True
+    if any(bad in netloc for bad in ("brave.", "imimg.com", "gstatic.com", "googleusercontent.com", "w3.org", "schema.org", "hackerone.com")):
         return True
     return any(netloc == dom or netloc.endswith(f".{dom}") for dom in SKIP_DOMAINS)
 
@@ -343,60 +390,172 @@ def _is_relevant_lead(title: str, snippet: str, raw_text: str, url: str) -> bool
     return any(term in blob for term in RELEVANCE_TERMS)
 
 
+def _parse_brave_html(html_text: str) -> list[tuple[str, str, str]]:
+    found: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+
+    for m in re.finditer(r'title:"((?:[^"\\]|\\.)*)",url:"(https?://[^"]+)"', html_text):
+        title = _clean_text(m.group(1).replace('\\"', '"'))
+        href = m.group(2).strip()
+        if href in seen or _is_skipped_url(href):
+            continue
+        seen.add(href)
+        found.append((href, title, ""))
+
+    for m in re.finditer(r'(?:provider_)?url:"(https?://[^"]+)"', html_text):
+        href = m.group(1).strip()
+        if href in seen or _is_skipped_url(href):
+            continue
+        seen.add(href)
+        found.append((href, urlparse(href).netloc, ""))
+
+    if not found:
+        soup = BeautifulSoup(html_text, "html.parser")
+        for a_tag in soup.find_all("a", href=True):
+            href = str(a_tag.get("href") or "").strip()
+            if not href.startswith(("http://", "https://")) or href in seen or _is_skipped_url(href):
+                continue
+            seen.add(href)
+            found.append((href, _clean_text(a_tag.get_text(" ", strip=True)), ""))
+
+    return found
+
+
+def _parse_ddg_lite_html(html_text: str) -> list[tuple[str, str, str]]:
+    found: list[tuple[str, str, str]] = []
+    soup = BeautifulSoup(html_text, "html.parser")
+    snippets = [
+        _clean_text(td.get_text(" ", strip=True))
+        for td in soup.select("td.result-snippet")
+    ]
+    for idx, a_tag in enumerate(soup.select("a.result-link")):
+        href = _decode_ddg_url(str(a_tag.get("href") or ""))
+        if not href.startswith("http") or _is_skipped_url(href):
+            continue
+        title = _clean_text(a_tag.get_text(" ", strip=True))
+        snippet = snippets[idx] if idx < len(snippets) else ""
+        found.append((href, title, snippet))
+    return found
+
+
+def _parse_ddg_html(html_text: str) -> list[tuple[str, str, str]]:
+    found: list[tuple[str, str, str]] = []
+    soup = BeautifulSoup(html_text, "html.parser")
+    for res in soup.select("div.result"):
+        a_tag = res.select_one("a.result__a")
+        if not a_tag:
+            continue
+        href = _decode_ddg_url(str(a_tag.get("href") or ""))
+        if not href.startswith("http") or _is_skipped_url(href):
+            continue
+        title = _clean_text(a_tag.get_text(" ", strip=True))
+        snip_el = res.select_one(".result__snippet")
+        snippet = _clean_text(snip_el.get_text(" ", strip=True)) if snip_el else ""
+        found.append((href, title, snippet))
+    return found
+
+
+async def _search_brave(
+    client: httpx.AsyncClient,
+    query: str,
+    notes: list[str],
+) -> list[tuple[str, str, str]]:
+    try:
+        resp = await client.get(
+            "https://search.brave.com/search",
+            params={"q": query},
+            headers={"Accept": "text/html,application/xhtml+xml"},
+        )
+        if resp.status_code != 200:
+            notes.append(f"brave: HTTP {resp.status_code}")
+            return []
+        found = _parse_brave_html(resp.text)
+        if not found:
+            notes.append("brave: 0 results" + (" (challenge)" if "captcha" in resp.text.lower() else ""))
+        return found
+    except Exception as exc:
+        logger.warning("Brave search failed: %s", exc)
+        notes.append(f"brave: {exc}")
+        return []
+
+
 async def _search_ddg_lite(
     client: httpx.AsyncClient,
     query: str,
+    notes: list[str],
 ) -> list[tuple[str, str, str]]:
-    found: list[tuple[str, str, str]] = []
     try:
         resp = await client.post(
             "https://lite.duckduckgo.com/lite/",
             data={"q": query, "kl": "in-en"},
         )
-        if resp.status_code < 400:
-            soup = BeautifulSoup(resp.text, "html.parser")
-            snippets = [
-                _clean_text(td.get_text(" ", strip=True))
-                for td in soup.select("td.result-snippet")
-            ]
-            for idx, a_tag in enumerate(soup.select("a.result-link")):
-                href = _decode_ddg_url(str(a_tag.get("href") or ""))
-                if not href.startswith("http") or _is_skipped_url(href):
-                    continue
-                title = _clean_text(a_tag.get_text(" ", strip=True))
-                snippet = snippets[idx] if idx < len(snippets) else ""
-                found.append((href, title, snippet))
+        if resp.status_code != 200:
+            notes.append(f"ddg_lite: HTTP {resp.status_code}")
+            return []
+        found = _parse_ddg_lite_html(resp.text)
+        if not found:
+            notes.append("ddg_lite: 0 results")
+        return found
     except Exception as exc:
         logger.warning("DDG Lite search failed: %s", exc)
-    return found
+        notes.append(f"ddg_lite: {exc}")
+        return []
 
 
 async def _search_ddg_html(
     client: httpx.AsyncClient,
     query: str,
+    notes: list[str],
 ) -> list[tuple[str, str, str]]:
-    found: list[tuple[str, str, str]] = []
     try:
         resp = await client.post(
             "https://html.duckduckgo.com/html/",
             data={"q": query, "kl": "in-en"},
         )
-        if resp.status_code < 400:
-            soup = BeautifulSoup(resp.text, "html.parser")
-            for res in soup.select("div.result"):
-                a_tag = res.select_one("a.result__a")
-                if not a_tag:
-                    continue
-                href = _decode_ddg_url(str(a_tag.get("href") or ""))
-                if not href.startswith("http") or _is_skipped_url(href):
-                    continue
-                title = _clean_text(a_tag.get_text(" ", strip=True))
-                snip_el = res.select_one(".result__snippet")
-                snippet = _clean_text(snip_el.get_text(" ", strip=True)) if snip_el else ""
-                found.append((href, title, snippet))
+        if resp.status_code != 200:
+            notes.append(f"ddg_html: HTTP {resp.status_code}")
+            return []
+        found = _parse_ddg_html(resp.text)
+        if not found:
+            notes.append("ddg_html: 0 results")
+        return found
     except Exception as exc:
         logger.warning("DDG HTML search failed: %s", exc)
-    return found
+        notes.append(f"ddg_html: {exc}")
+        return []
+
+
+async def _search_via_hostinger(
+    client: httpx.AsyncClient,
+    hostinger_url: str,
+    query: str,
+    notes: list[str],
+) -> list[tuple[str, str, str]]:
+    if not hostinger_url:
+        return []
+    try:
+        sep = "&" if "?" in hostinger_url else "?"
+        resp = await client.get(
+            f"{hostinger_url}{sep}action=search_web",
+            params={"q": query},
+            timeout=15.0,
+        )
+        if resp.status_code != 200:
+            notes.append(f"hostinger_relay: HTTP {resp.status_code}")
+            return []
+        data = resp.json()
+        html_text = str(data.get("html") or "")
+        engine = str(data.get("engine") or "")
+        if not data.get("ok") or not html_text:
+            notes.append(f"hostinger_relay({engine}): HTTP {data.get('status')}")
+            return []
+        if engine == "ddg_lite":
+            return _parse_ddg_lite_html(html_text)
+        return _parse_brave_html(html_text)
+    except Exception as exc:
+        logger.warning("Hostinger search relay failed: %s", exc)
+        notes.append(f"hostinger_relay: {exc}")
+        return []
 
 
 async def scrape_target_leads(
@@ -404,12 +563,16 @@ async def scrape_target_leads(
     state: str,
     keyword: str,
     max_results: int = 10,
+    hostinger_url: str = "",
 ) -> list[dict[str, Any]]:
     """
     Lightweight search + page extraction for up to max_results Indian B2B leads.
-    Uses DuckDuckGo Lite / HTML with Indian region (`kl=in-en`) and strict
-    furniture/B2B relevance filtering so irrelevant global pages are never logged.
+    Tries Brave Search -> DuckDuckGo Lite -> DuckDuckGo HTML -> Hostinger relay,
+    with strict furniture/B2B relevance filtering.
     """
+    global _LAST_SEARCH_ERROR
+    _LAST_SEARCH_ERROR = ""
+
     parts = [keyword]
     if city and city.lower() not in keyword.lower():
         parts.append(city)
@@ -427,24 +590,36 @@ async def scrape_target_leads(
     }
 
     candidates: list[tuple[str, str, str]] = []  # (url, title, snippet)
+    seen_cand: set[str] = set()
+    notes: list[str] = []
 
-    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
-        candidates = await _search_ddg_lite(client, query)
+    def _add_candidates(items: list[tuple[str, str, str]]) -> None:
+        for item in items:
+            if item[0] not in seen_cand:
+                seen_cand.add(item[0])
+                candidates.append(item)
 
-        # If narrow area/keyword query yielded few direct businesses, broaden to city/state furniture dealers
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=headers) as client:
+        # 1. Primary: Brave Search
+        _add_candidates(await _search_brave(client, query, notes))
+
+        # 2. Fallback: DDG Lite (direct)
+        if len(candidates) < 3:
+            _add_candidates(await _search_ddg_lite(client, query, notes))
+
+        # 3. Broaden to city furniture dealers on DDG HTML / Brave if still short
         if len(candidates) < 3 and city:
-            await asyncio.sleep(1.0)
             broad_query = f"office furniture dealer {city} {state} India".strip()
-            for item in await _search_ddg_lite(client, broad_query):
-                if item[0] not in {c[0] for c in candidates}:
-                    candidates.append(item)
+            _add_candidates(await _search_ddg_html(client, broad_query, notes))
 
-        if len(candidates) < 2 and city:
-            await asyncio.sleep(1.0)
-            fallback_query = f"furniture showroom {city} India".strip()
-            for item in await _search_ddg_html(client, fallback_query):
-                if item[0] not in {c[0] for c in candidates}:
-                    candidates.append(item)
+        # 4. Last-resort relay via Hostinger IP if Render IP is challenged by search engines
+        if not candidates and hostinger_url:
+            relay_query = f"office furniture dealer {city} India".strip() if city else query
+            _add_candidates(await _search_via_hostinger(client, hostinger_url, relay_query, notes))
+
+        if not candidates and notes:
+            _LAST_SEARCH_ERROR = "; ".join(notes)
+            logger.warning("Search yielded 0 candidates for %r (%s)", query, _LAST_SEARCH_ERROR)
 
         leads: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
