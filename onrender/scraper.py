@@ -5,7 +5,7 @@ Designed to keep Render worker RAM well under 300 MB.
 
 from __future__ import annotations
 
-import base64
+import asyncio
 import gc
 import html as html_lib
 import json
@@ -32,11 +32,19 @@ IGNORED_EMAILS = (
     "w3.org", "schema.org", "noreply", "no-reply",
 )
 SKIP_DOMAINS = (
-    "bing.com", "microsoft.com", "duckduckgo.com",
-    "justdial.com", "sulekha.com", "dir.indiamart.com",
+    "bing.com", "microsoft.com", "duckduckgo.com", "google.com",
+    "justdial.com", "sulekha.com", "dir.indiamart.com", "tradeindia.com",
+    "dnb.com", "poidata.io", "wheree.com", "indiaonline.in", "idbf.in",
     "facebook.com", "instagram.com", "linkedin.com", "youtube.com",
     "twitter.com", "x.com", "pinterest.com", "wikipedia.org",
     "play.google.com", "apps.apple.com", "quora.com", "reddit.com",
+    "nih.gov", "nps.gov", "nhs.net", "state.gov",
+)
+SKIP_TLDS = (".gov", ".gov.uk", ".gov.in", ".nic.in", ".edu", ".ac.uk", ".ac.in", ".mil")
+RELEVANCE_TERMS = (
+    "furniture", "table", "desk", "chair", "ergonomic", "modular",
+    "workstation", "interior", "showroom", "seating", "sofa",
+    "almirah", "cabinet", "furnishing", "coworking", "co-working",
 )
 
 PRODUCT_KEYWORDS: tuple[str, ...] = (
@@ -134,24 +142,13 @@ def generate_probabilistic_query() -> dict[str, str]:
     pin, city, state, area = random.choice(locations)
 
     roll = random.random()
-    if roll < 0.45:
-        # Store type + area/city (never raw pincode)
+    if roll < 0.55:
         kw = random.choice(STORE_TYPE_KEYWORDS)
-        query = random.choice([
-            f"{kw} in {city}",
-            f"{kw} in {area} {city}",
-            f"{kw} near {area}",
-        ])
-    elif roll < 0.80:
-        # Product keyword + area/city
+        query = f"{kw} in {city}" if random.random() < 0.75 else f"{kw} in {area} {city}"
+    elif roll < 0.85:
         kw = random.choice(PRODUCT_KEYWORDS)
-        query = random.choice([
-            f"{kw} dealer in {city}",
-            f"{kw} supplier in {area} {city}",
-            f"{kw} shop in {area}",
-        ])
+        query = f"{kw} dealer in {city}"
     else:
-        # Bulk / corporate / coworking buyers
         kw = random.choice(BUYER_BULK_KEYWORDS)
         query = f"{kw} in {city}"
 
@@ -332,29 +329,74 @@ def _decode_ddg_url(href: str) -> str:
     return href
 
 
-def _decode_bing_url(href: str) -> str:
-    if "bing.com/ck/a" not in href:
-        return href
-    parsed = urlparse(href)
-    qs = parse_qs(parsed.query)
-    raw_u = (qs.get("u") or [""])[0]
-    if raw_u.startswith("a1"):
-        b64 = raw_u[2:]
-        b64 += "=" * (-len(b64) % 4)
-        try:
-            decoded = base64.urlsafe_b64decode(b64).decode("utf-8", errors="ignore")
-            if decoded.startswith(("http://", "https://")):
-                return decoded
-        except Exception:
-            pass
-    return ""
-
-
 def _is_skipped_url(url: str) -> bool:
     netloc = urlparse(url).netloc.lower()
     if not netloc:
         return True
+    if any(netloc.endswith(tld) for tld in SKIP_TLDS):
+        return True
     return any(netloc == dom or netloc.endswith(f".{dom}") for dom in SKIP_DOMAINS)
+
+
+def _is_relevant_lead(title: str, snippet: str, raw_text: str, url: str) -> bool:
+    blob = f"{title} {snippet} {raw_text} {url}".lower()
+    return any(term in blob for term in RELEVANCE_TERMS)
+
+
+async def _search_ddg_lite(
+    client: httpx.AsyncClient,
+    query: str,
+) -> list[tuple[str, str, str]]:
+    found: list[tuple[str, str, str]] = []
+    try:
+        resp = await client.post(
+            "https://lite.duckduckgo.com/lite/",
+            data={"q": query, "kl": "in-en"},
+        )
+        if resp.status_code < 400:
+            soup = BeautifulSoup(resp.text, "html.parser")
+            snippets = [
+                _clean_text(td.get_text(" ", strip=True))
+                for td in soup.select("td.result-snippet")
+            ]
+            for idx, a_tag in enumerate(soup.select("a.result-link")):
+                href = _decode_ddg_url(str(a_tag.get("href") or ""))
+                if not href.startswith("http") or _is_skipped_url(href):
+                    continue
+                title = _clean_text(a_tag.get_text(" ", strip=True))
+                snippet = snippets[idx] if idx < len(snippets) else ""
+                found.append((href, title, snippet))
+    except Exception as exc:
+        logger.warning("DDG Lite search failed: %s", exc)
+    return found
+
+
+async def _search_ddg_html(
+    client: httpx.AsyncClient,
+    query: str,
+) -> list[tuple[str, str, str]]:
+    found: list[tuple[str, str, str]] = []
+    try:
+        resp = await client.post(
+            "https://html.duckduckgo.com/html/",
+            data={"q": query, "kl": "in-en"},
+        )
+        if resp.status_code < 400:
+            soup = BeautifulSoup(resp.text, "html.parser")
+            for res in soup.select("div.result"):
+                a_tag = res.select_one("a.result__a")
+                if not a_tag:
+                    continue
+                href = _decode_ddg_url(str(a_tag.get("href") or ""))
+                if not href.startswith("http") or _is_skipped_url(href):
+                    continue
+                title = _clean_text(a_tag.get_text(" ", strip=True))
+                snip_el = res.select_one(".result__snippet")
+                snippet = _clean_text(snip_el.get_text(" ", strip=True)) if snip_el else ""
+                found.append((href, title, snippet))
+    except Exception as exc:
+        logger.warning("DDG HTML search failed: %s", exc)
+    return found
 
 
 async def scrape_target_leads(
@@ -365,10 +407,17 @@ async def scrape_target_leads(
 ) -> list[dict[str, Any]]:
     """
     Lightweight search + page extraction for up to max_results Indian B2B leads.
-    Uses DuckDuckGo Lite primarily (direct target URLs), with Bing Search
-    (decoding ck/a tracking links) as fallback.
+    Uses DuckDuckGo Lite / HTML with Indian region (`kl=in-en`) and strict
+    furniture/B2B relevance filtering so irrelevant global pages are never logged.
     """
-    query = f"{keyword} {city} {state} India".strip()
+    parts = [keyword]
+    if city and city.lower() not in keyword.lower():
+        parts.append(city)
+    if state and state.lower() not in keyword.lower():
+        parts.append(state)
+    parts.append("India")
+    query = " ".join(parts).strip()
+
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -380,50 +429,22 @@ async def scrape_target_leads(
     candidates: list[tuple[str, str, str]] = []  # (url, title, snippet)
 
     async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
-        # 1. Primary: DuckDuckGo Lite (returns direct Indian B2B domains without JS-only redirects)
-        try:
-            resp = await client.post(
-                "https://lite.duckduckgo.com/lite/",
-                data={"q": query},
-            )
-            if resp.status_code < 400:
-                soup = BeautifulSoup(resp.text, "html.parser")
-                snippets = [
-                    _clean_text(td.get_text(" ", strip=True))
-                    for td in soup.select("td.result-snippet")
-                ]
-                for idx, a_tag in enumerate(soup.select("a.result-link")):
-                    href = _decode_ddg_url(str(a_tag.get("href") or ""))
-                    if not href.startswith("http") or _is_skipped_url(href):
-                        continue
-                    title = _clean_text(a_tag.get_text(" ", strip=True))
-                    snippet = snippets[idx] if idx < len(snippets) else ""
-                    candidates.append((href, title, snippet))
-        except Exception as exc:
-            logger.warning("DDG Lite search failed: %s", exc)
+        candidates = await _search_ddg_lite(client, query)
 
-        # 2. Fallback to Bing Search (decoding Bing ck/a base64 redirects)
-        if len(candidates) < 3:
-            try:
-                resp = await client.get(
-                    "https://www.bing.com/search",
-                    params={"q": query, "count": str(max_results), "cc": "IN", "setlang": "en-IN"},
-                )
-                if resp.status_code < 400:
-                    soup = BeautifulSoup(resp.text, "html.parser")
-                    for li in soup.select("li.b_algo"):
-                        a_tag = li.select_one("h2 a")
-                        if not a_tag:
-                            continue
-                        href = _decode_bing_url(str(a_tag.get("href") or ""))
-                        if not href.startswith("http") or _is_skipped_url(href):
-                            continue
-                        title = _clean_text(a_tag.get_text(" ", strip=True))
-                        snip_el = li.select_one(".b_caption p")
-                        snippet = _clean_text(snip_el.get_text(" ", strip=True)) if snip_el else ""
-                        candidates.append((href, title, snippet))
-            except Exception as exc:
-                logger.warning("Bing search failed: %s", exc)
+        # If narrow area/keyword query yielded few direct businesses, broaden to city/state furniture dealers
+        if len(candidates) < 3 and city:
+            await asyncio.sleep(1.0)
+            broad_query = f"office furniture dealer {city} {state} India".strip()
+            for item in await _search_ddg_lite(client, broad_query):
+                if item[0] not in {c[0] for c in candidates}:
+                    candidates.append(item)
+
+        if len(candidates) < 2 and city:
+            await asyncio.sleep(1.0)
+            fallback_query = f"furniture showroom {city} India".strip()
+            for item in await _search_ddg_html(client, fallback_query):
+                if item[0] not in {c[0] for c in candidates}:
+                    candidates.append(item)
 
         leads: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
@@ -441,6 +462,8 @@ async def scrape_target_leads(
                 continue
 
             raw_text = page_info["raw_scrape_text"] or snippet
+            if not _is_relevant_lead(title, snippet, raw_text, target_url):
+                continue
 
             leads.append(
                 {
