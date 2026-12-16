@@ -12,6 +12,7 @@ import logging
 import os
 import smtplib
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -41,6 +42,21 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("onrender_worker")
+
+_bot_logs: deque[str] = deque(maxlen=40)
+
+
+class _MemoryLogHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            _bot_logs.append(self.format(record))
+        except Exception:
+            pass
+
+
+_mem_handler = _MemoryLogHandler()
+_mem_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s", "%H:%M:%S"))
+logging.getLogger().addHandler(_mem_handler)
 
 _cycle_lock = asyncio.Lock()
 _auto_task: asyncio.Task[None] | None = None
@@ -443,6 +459,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <h3 class="text-xs font-semibold text-rose-300 uppercase">Last Error</h3>
       <p id="errorsText" class="text-xs text-rose-200"></p>
     </section>
+
+    <section class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
+      <div class="flex items-center justify-between">
+        <h3 class="text-xs font-semibold text-slate-300 uppercase">Live Bot Terminal</h3>
+        <span class="text-[11px] text-slate-500">Auto-refreshes every 5s</span>
+      </div>
+      <pre id="botTerminal" class="font-mono text-[11px] leading-relaxed text-emerald-300 max-h-48 overflow-y-auto whitespace-pre-wrap break-words">Loading logs...</pre>
+    </section>
   </div>
 
   <script>
@@ -482,6 +506,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         } else {
           errBox.classList.add('hidden');
         }
+        const term = document.getElementById('botTerminal');
+        if (term && Array.isArray(data.logs)) {
+          term.textContent = data.logs.length ? data.logs.join('\n') : 'Waiting for bot activity...';
+          term.scrollTop = term.scrollHeight;
+        }
       } catch {}
     }
 
@@ -516,7 +545,7 @@ async def root() -> HTMLResponse:
 async def health() -> JSONResponse:
     """Fast 200 OK health check for Render + live auto-agent state."""
     ram_mb = round(psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024), 1)
-    return JSONResponse({"status": "ok", "ram_mb": ram_mb, "agent": _agent_state})
+    return JSONResponse({"status": "ok", "ram_mb": ram_mb, "agent": _agent_state, "logs": list(_bot_logs)})
 
 
 @app.get("/send-test-newsletter")
