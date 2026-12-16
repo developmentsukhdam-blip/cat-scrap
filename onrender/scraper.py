@@ -540,10 +540,9 @@ async def _search_via_hostinger(
     if not hostinger_url:
         return []
     try:
-        sep = "&" if "?" in hostinger_url else "?"
         resp = await client.get(
-            f"{hostinger_url}{sep}action=search_web",
-            params={"q": query},
+            hostinger_url,
+            params={"action": "search_web", "q": query},
             timeout=15.0,
         )
         if resp.status_code != 200:
