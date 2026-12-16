@@ -508,7 +508,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         }
         const term = document.getElementById('botTerminal');
         if (term && Array.isArray(data.logs)) {
-          term.textContent = data.logs.length ? data.logs.join('\n') : 'Waiting for bot activity...';
+          term.textContent = data.logs.length ? data.logs.join('\\n') : 'Waiting for bot activity...';
           term.scrollTop = term.scrollHeight;
         }
       } catch {}
