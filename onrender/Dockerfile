@@ -16,10 +16,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies (Playwright client only; NO browser binaries)
-COPY requirements.txt .
+COPY onrender/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY onrender/ .
 
 EXPOSE 10000
 
