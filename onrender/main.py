@@ -76,6 +76,21 @@ async def _run_one_iteration() -> dict[str, Any]:
     summary: dict[str, Any] = {"scraped": 0, "qualified": 0, "sent": 0, "replies": 0, "errors": []}
 
     async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        # -1. Pre-flight check: verify Render <-> Hostinger API connection
+        try:
+            ping_res = await _hostinger_get(client, "")
+            if not ping_res.get("ok"):
+                msg = f"Hostinger API ping failed: {ping_res}"
+                logger.warning(msg)
+                summary["errors"].append(msg)
+                return summary
+            logger.info("Hostinger API connection OK")
+        except Exception as exc:
+            msg = f"Hostinger connection check failed: {exc}"
+            logger.warning(msg)
+            summary["errors"].append(msg)
+            return summary
+
         # 0. Check IMAP inbox for buyer replies
         try:
             unread = await asyncio.to_thread(_fetch_unread_imap_replies, 5)
