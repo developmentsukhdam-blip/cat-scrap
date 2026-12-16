@@ -394,6 +394,83 @@ switch ($action) {
         ], JSON_INVALID_UTF8_IGNORE);
         break;
 
+    case 'send_email':
+        $data = readJsonBody();
+        $to = trim((string) ($data['to'] ?? ''));
+        $subject = trim((string) ($data['subject'] ?? ''));
+        $body = (string) ($data['body'] ?? '');
+        $htmlBody = (string) ($data['html_body'] ?? '');
+        if ($to === '' || $subject === '' || ($body === '' && $htmlBody === '')) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'to, subject, and body/html_body are required']);
+            break;
+        }
+        $smtpHost = defined('SMTP_HOST') ? (string) SMTP_HOST : '';
+        $smtpPort = defined('SMTP_PORT') ? (int) SMTP_PORT : 465;
+        $smtpUser = defined('SMTP_USER') ? (string) SMTP_USER : '';
+        $smtpPass = defined('SMTP_PASS') ? (string) SMTP_PASS : '';
+        if ($smtpHost === '' || $smtpUser === '' || $smtpPass === '') {
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => 'SMTP credentials not configured in config.php']);
+            break;
+        }
+        $proto = $smtpPort === 465 ? 'ssl://' : '';
+        $sock = @stream_socket_client("{$proto}{$smtpHost}:{$smtpPort}", $errno, $errstr, 15);
+        if (!$sock) {
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => "SMTP connect failed: {$errstr} ({$errno})"]);
+            break;
+        }
+        $readResp = static function () use ($sock): string {
+            $resp = '';
+            while (($line = fgets($sock, 515)) !== false) {
+                $resp .= $line;
+                if (isset($line[3]) && $line[3] === ' ') {
+                    break;
+                }
+            }
+            return $resp;
+        };
+        $sendCmd = static function (string $cmd) use ($sock, $readResp): string {
+            fwrite($sock, $cmd . "\r\n");
+            return $readResp();
+        };
+        $readResp();
+        $sendCmd('EHLO ' . ($_SERVER['HTTP_HOST'] ?? 'localhost'));
+        if ($smtpPort === 587) {
+            $sendCmd('STARTTLS');
+            stream_socket_enable_crypto($sock, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
+            $sendCmd('EHLO ' . ($_SERVER['HTTP_HOST'] ?? 'localhost'));
+        }
+        $sendCmd('AUTH LOGIN');
+        $sendCmd(base64_encode($smtpUser));
+        $authResp = $sendCmd(base64_encode($smtpPass));
+        if (strpos($authResp, '235') !== 0) {
+            fclose($sock);
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'error' => 'SMTP auth failed: ' . trim($authResp)]);
+            break;
+        }
+        $sendCmd("MAIL FROM:<{$smtpUser}>");
+        $sendCmd("RCPT TO:<{$to}>");
+        $sendCmd('DATA');
+        $boundary = 'bnd_' . bin2hex(random_bytes(8));
+        $headers = "From: {$smtpUser}\r\nTo: {$to}\r\nSubject: =?UTF-8?B?" . base64_encode($subject) . "?=\r\nMIME-Version: 1.0\r\n";
+        if ($htmlBody !== '') {
+            $headers .= "Content-Type: multipart/alternative; boundary=\"{$boundary}\"\r\n\r\n";
+            $payload = "--{$boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{$body}\r\n"
+                     . "--{$boundary}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n{$htmlBody}\r\n"
+                     . "--{$boundary}--";
+        } else {
+            $headers .= "Content-Type: text/plain; charset=UTF-8\r\n\r\n";
+            $payload = $body;
+        }
+        $dataResp = $sendCmd($headers . str_replace("\n.", "\n..", $payload) . "\r\n.");
+        $sendCmd('QUIT');
+        fclose($sock);
+        echo json_encode(['ok' => strpos($dataResp, '250') === 0, 'smtp_response' => trim($dataResp)]);
+        break;
+
     default:
         http_response_code(400);
         echo json_encode(['ok' => false, 'error' => 'Unknown action']);

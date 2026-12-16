@@ -291,34 +291,9 @@ async def _hostinger_post(client: httpx.AsyncClient, action: str, payload: Any) 
 
 
 def _send_smtp_email(to_email: str, subject: str, body: str, html_body: str = "") -> bool:
+    """Delegate all SMTP sending to Hostinger api.php to save memory on Render."""
     if not to_email:
         return False
-
-    host = os.getenv("SMTP_HOST", "").strip()
-    user = os.getenv("SMTP_USER", "").strip()
-    password = os.getenv("SMTP_PASS", "").strip()
-    port = int(os.getenv("SMTP_PORT", "587") or 587)
-    sender = os.getenv("SMTP_FROM", user).strip() or user
-
-    if host and user and password:
-        msg = EmailMessage()
-        msg["From"] = sender
-        msg["To"] = to_email
-        msg["Subject"] = subject
-        msg.set_content(body)
-        if html_body:
-            msg.add_alternative(html_body, subtype="html")
-
-        try:
-            with smtplib.SMTP(host, port, timeout=8) as server:
-                server.starttls()
-                server.login(user, password)
-                server.send_message(msg)
-            return True
-        except OSError:
-            # Render Free Tier blocks outbound SMTP ports (25/465/587); fall through to Hostinger relay
-            pass
-
     resp = httpx.post(
         _hostinger_url("send_email"),
         headers={"Content-Type": "application/json"},
