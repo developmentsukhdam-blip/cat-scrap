@@ -214,3 +214,41 @@ async def generate_reply(
         "subject": str(res.get("subject", f"Re: {lead_data.get('company_name')} inquiry")).strip(),
         "body": str(res.get("body", "")).strip(),
     }
+
+
+async def extract_structured_data(
+    cleaned_text: str,
+    instruction: str,
+    current_url: str,
+) -> dict[str, Any]:
+    """
+    Autonomous AI web extraction: given cleaned page text with [LINK: href] markers
+    and a plain-English instruction, return strict JSON with 'items' (list of dicts)
+    and 'next_page_url' (string or null).
+    """
+    system = (
+        "You are an autonomous web data extraction engine. "
+        "Extract structured data from the provided webpage text according to the user's instruction. "
+        "Links are annotated inline as [LINK: url]. "
+        "Return strict JSON with exactly two keys:\n"
+        '1. "items": a JSON array of objects matching the requested fields (empty array [] if none found).\n'
+        '2. "next_page_url": the URL string (from a [LINK: ...] marker) for the "Next" / pagination page if present, or null if there is no next page.'
+    )
+    user = (
+        f"Current URL: {current_url}\n"
+        f"Extraction Instruction: {instruction}\n\n"
+        f"Webpage Content:\n{cleaned_text}"
+    )
+    res = await _chat_json(system, user)
+    items = res.get("items")
+    if not isinstance(items, list):
+        items = []
+    next_url = res.get("next_page_url")
+    if not isinstance(next_url, str) or not next_url.strip() or next_url.strip().lower() == "null":
+        next_url = None
+    else:
+        next_url = next_url.strip()
+    return {
+        "items": items,
+        "next_page_url": next_url,
+    }

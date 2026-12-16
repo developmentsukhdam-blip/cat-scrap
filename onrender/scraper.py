@@ -18,8 +18,14 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
+from playwright.async_api import async_playwright
+
+import groq_client
 
 logger = logging.getLogger("onrender_scraper")
+
+LIGHTPANDA_CDP_URL = os.getenv("LIGHTPANDA_CDP_URL", "http://127.0.0.1:9222")
+_browser_lock = asyncio.Semaphore(1)
 
 MAX_HTML_BYTES = 512 * 1024
 EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,24}")
@@ -654,3 +660,108 @@ async def scrape_target_leads(
             )
 
     return leads
+
+
+def _clean_html_for_llm(html: str, base_url: str, max_chars: int = 12000) -> str:
+    """
+    Strip scripts, styles, SVGs, iframes, and layout noise, preserving
+    links as `[LINK: resolved_url]` markers and capping payload size.
+    """
+    soup = BeautifulSoup(html[:MAX_HTML_BYTES], "html.parser")
+    for tag in soup(["script", "style", "svg", "noscript", "iframe", "header", "footer", "nav"]):
+        tag.decompose()
+
+    for a_tag in soup.find_all("a", href=True):
+        href = a_tag["href"].strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        abs_url = urljoin(base_url, href)
+        link_text = a_tag.get_text(" ", strip=True)
+        a_tag.replace_with(f"{link_text} [LINK: {abs_url}]" if link_text else f"[LINK: {abs_url}]")
+
+    text = re.sub(r"\s+", " ", soup.get_text(separator=" ", strip=True)).strip()
+    if len(text) > max_chars:
+        text = text[:max_chars] + " ... [TRUNCATED]"
+    return text
+
+
+async def fetch_page_with_lightpanda(url: str, timeout_ms: int = 25000) -> str:
+    """
+    Connect to Lightpanda over CDP under a strict single-browser semaphore
+    (< 400 MB RAM) and return rendered HTML. Always closes page, context, and browser.
+    """
+    async with _browser_lock:
+        async with async_playwright() as p:
+            browser = await p.chromium.connect_over_cdp(LIGHTPANDA_CDP_URL)
+            context = None
+            page = None
+            try:
+                context = await browser.new_context(
+                    user_agent=(
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    )
+                )
+                page = await context.new_page()
+                await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                return await page.content()
+            finally:
+                if page is not None:
+                    try:
+                        await page.close()
+                    except Exception:
+                        pass
+                if context is not None:
+                    try:
+                        await context.close()
+                    except Exception:
+                        pass
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+                gc.collect()
+
+
+async def autonomous_ai_scrape(
+    start_url: str,
+    instruction: str,
+    max_pages: int = 3,
+) -> dict[str, Any]:
+    """
+    Autonomous AI web scraper: navigates start_url via Lightpanda CDP,
+    cleans HTML, extracts structured JSON via Groq LLM, and follows
+    LLM-identified next_page_url up to max_pages.
+    """
+    max_pages = max(1, min(int(max_pages), 10))
+    current_url: str | None = start_url
+    visited: set[str] = set()
+    visited_order: list[str] = []
+    all_items: list[Any] = []
+
+    while current_url and len(visited_order) < max_pages:
+        if current_url in visited:
+            break
+        visited.add(current_url)
+        visited_order.append(current_url)
+
+        html = await fetch_page_with_lightpanda(current_url)
+        cleaned = _clean_html_for_llm(html, current_url)
+        extracted = await groq_client.extract_structured_data(
+            cleaned_text=cleaned,
+            instruction=instruction,
+            current_url=current_url,
+        )
+        all_items.extend(extracted.get("items", []))
+
+        next_url = extracted.get("next_page_url")
+        current_url = urljoin(current_url, next_url) if next_url else None
+
+    return {
+        "ok": True,
+        "start_url": start_url,
+        "pages_scraped": len(visited_order),
+        "total_items": len(all_items),
+        "visited_urls": visited_order,
+        "data": all_items,
+    }

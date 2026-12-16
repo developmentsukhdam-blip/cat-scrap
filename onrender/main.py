@@ -27,6 +27,7 @@ from pydantic import BaseModel
 
 import groq_client
 from scraper import (
+    autonomous_ai_scrape,
     fetch_website_text,
     generate_probabilistic_query,
     get_last_search_error,
@@ -828,3 +829,28 @@ async def webhook_reply(payload: InboundReplyPayload) -> JSONResponse:
             },
         )
         return JSONResponse({"ok": True, "lead_id": lead["id"], "reply": reply})
+
+
+class ScrapeRequest(BaseModel):
+    url: str
+    instruction: str
+    max_pages: int = 3
+
+
+@app.post("/api/scrape")
+async def api_scrape(req: ScrapeRequest) -> JSONResponse:
+    """Autonomous AI web scraper using Lightpanda CDP + Playwright + Groq LLM."""
+    if not req.url.strip().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="url must start with http:// or https://")
+    if not req.instruction.strip():
+        raise HTTPException(status_code=400, detail="instruction is required")
+    try:
+        result = await autonomous_ai_scrape(
+            start_url=req.url.strip(),
+            instruction=req.instruction.strip(),
+            max_pages=req.max_pages,
+        )
+        return JSONResponse(result)
+    except Exception as exc:
+        logger.exception("Autonomous scrape failed for %s", req.url)
+        raise HTTPException(status_code=500, detail=str(exc))
