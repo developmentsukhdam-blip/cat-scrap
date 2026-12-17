@@ -26,7 +26,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-import groq_client
+# import groq_client  # Disabled: running in fast Groq-free rule-based mode
 from scraper import (
     autonomous_ai_scrape,
     fetch_website_text,
@@ -131,6 +131,28 @@ OFFER_TEXT_TEMPLATE = (
 )
 
 
+def _qualify_lead_rules(lead: dict[str, Any]) -> dict[str, Any]:
+    """Fast, zero-cost rule-based B2B qualification (no Groq API needed)."""
+    text = f"{lead.get('company_name', '')} {lead.get('raw_scrape_text', '')}".lower()
+    good_kw = (
+        "furniture", "office", "desk", "table", "chair", "ergonomic",
+        "workstation", "interior", "dealer", "showroom", "store", "supplier",
+        "wholesaler", "distributor", "modular", "coworking",
+    )
+    bad_kw = ("wikipedia", "britannica", "nhs.uk", "medlineplus", "youtube.com")
+    if any(b in text for b in bad_kw):
+        return {"ai_score": 1, "buyer_type": "irrelevant", "custom_hook": "Excluded non-store"}
+    hits = sum(1 for k in good_kw if k in text)
+    if hits >= 1 and (lead.get("email") or lead.get("phone")):
+        btype = "dealer" if any(k in text for k in ("dealer", "distributor", "wholesaler")) else "retailer"
+        return {
+            "ai_score": min(10, 6 + hits),
+            "buyer_type": btype,
+            "custom_hook": f"Matched furniture/B2B keywords ({lead.get('city', 'India')})",
+        }
+    return {"ai_score": 3, "buyer_type": "irrelevant", "custom_hook": "No furniture keywords"}
+
+
 async def _run_one_iteration() -> dict[str, Any]:
     """Execute one scrape -> qualify -> 1-email-per-minute outreach + IMAP reply check."""
     summary: dict[str, Any] = {"scraped": 0, "qualified": 0, "sent": 0, "replies": 0, "errors": []}
@@ -163,26 +185,6 @@ async def _run_one_iteration() -> dict[str, Any]:
                     )
                     lead = inbound_res.get("lead")
                     if lead:
-                        reply = await groq_client.generate_reply(
-                            lead, inbound_res.get("history", []), item["content"]
-                        )
-                        await asyncio.to_thread(
-                            _send_smtp_email, lead["email"], reply["subject"], reply["body"]
-                        )
-                        await _hostinger_post(
-                            client,
-                            "update_lead",
-                            {
-                                "id": lead["id"],
-                                "status": "replied",
-                                "next_followup_at": None,
-                                "message": {
-                                    "channel": "email",
-                                    "direction": "outbound",
-                                    "content": f"Subject: {reply['subject']}\n\n{reply['body']}",
-                                },
-                            },
-                        )
                         summary["replies"] += 1
                         _agent_state["total_replies"] += 1
                 except Exception:
@@ -199,7 +201,7 @@ async def _run_one_iteration() -> dict[str, Any]:
                 city=target["city"],
                 state=target["state"],
                 keyword=target["keyword"],
-                max_results=10,
+                max_results=100,
                 hostinger_url=_hostinger_base_url(),
             )
             logger.info("Scrape query=%r -> found=%d", target["keyword"], len(scraped))
@@ -227,7 +229,7 @@ async def _run_one_iteration() -> dict[str, Any]:
                         info = await fetch_website_text(client, lead["website"])
                         lead["raw_scrape_text"] = info["raw_scrape_text"]
 
-                    q = await groq_client.qualify_and_hook(lead)
+                    q = _qualify_lead_rules(lead)
                     new_status = (
                         "qualified"
                         if q["ai_score"] >= 6 and q["buyer_type"] != "irrelevant"
@@ -293,8 +295,7 @@ async def _run_one_iteration() -> dict[str, Any]:
                     ist_time = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %I:%M:%S %p IST")
                     _agent_state["sent_logs"].insert(0, {"time": ist_time, "email": lead_email, "company": company_name})
                     _agent_state["sent_logs"] = _agent_state["sent_logs"][:20]
-                    # Rate limit: 1 email = 1 minute
-                    await asyncio.sleep(60)
+                    await asyncio.sleep(0.5)
         except Exception as exc:
             logger.warning("Outreach step error: %s", exc)
             summary["errors"].append(f"outreach: {exc}")
@@ -749,7 +750,7 @@ async def run_cycle() -> JSONResponse:
                                 info = await fetch_website_text(client, lead["website"])
                                 lead["raw_scrape_text"] = info["raw_scrape_text"]
 
-                            q = await groq_client.qualify_and_hook(lead)
+                            q = _qualify_lead_rules(lead)
                             new_status = (
                                 "qualified"
                                 if q["ai_score"] >= 6 and q["buyer_type"] != "irrelevant"

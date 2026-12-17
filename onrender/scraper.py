@@ -567,7 +567,7 @@ async def scrape_target_leads(
     city: str,
     state: str,
     keyword: str,
-    max_results: int = 10,
+    max_results: int = 100,
     hostinger_url: str = "",
 ) -> list[dict[str, Any]]:
     """
@@ -609,16 +609,16 @@ async def scrape_target_leads(
         _add_candidates(await _search_brave(client, query, notes))
 
         # 2. Fallback: DDG Lite (direct)
-        if len(candidates) < 3:
+        if len(candidates) < max_results:
             _add_candidates(await _search_ddg_lite(client, query, notes))
 
-        # 3. Broaden to city furniture dealers on DDG HTML / Brave if still short
-        if len(candidates) < 3 and city:
+        # 3. Broaden to city furniture dealers on DDG HTML if still under max_results
+        if len(candidates) < max_results and city:
             broad_query = f"office furniture dealer {city} {state} India".strip()
             _add_candidates(await _search_ddg_html(client, broad_query, notes))
 
-        # 4. Last-resort relay via Hostinger IP if Render IP is challenged by search engines
-        if not candidates and hostinger_url:
+        # 4. Last-resort relay via Hostinger IP if still short
+        if len(candidates) < 20 and hostinger_url:
             relay_query = f"office furniture dealer {city} India".strip() if city else query
             _add_candidates(await _search_via_hostinger(client, hostinger_url, relay_query, notes))
 
@@ -626,27 +626,18 @@ async def scrape_target_leads(
             _LAST_SEARCH_ERROR = "; ".join(notes)
             logger.warning("Search yielded 0 candidates for %r (%s)", query, _LAST_SEARCH_ERROR)
 
-        leads: list[dict[str, Any]] = []
-        seen_urls: set[str] = set()
+        # Fetch all candidate pages concurrently (10 at a time) for speed
+        sem = asyncio.Semaphore(10)
 
-        for target_url, title, snippet in candidates:
-            if len(leads) >= max_results:
-                break
-            if target_url in seen_urls:
-                continue
-            seen_urls.add(target_url)
-
-            page_info = await fetch_website_text(client, target_url)
-            # Only keep leads that have at least an email or phone number
-            if not page_info["email"] and not page_info["phone"]:
-                continue
-
-            raw_text = page_info["raw_scrape_text"] or snippet
-            if not _is_relevant_lead(title, snippet, raw_text, target_url):
-                continue
-
-            leads.append(
-                {
+        async def _process_candidate(target_url: str, title: str, snippet: str) -> dict[str, Any] | None:
+            async with sem:
+                page_info = await fetch_website_text(client, target_url)
+                if not page_info["email"] and not page_info["phone"]:
+                    return None
+                raw_text = page_info["raw_scrape_text"] or snippet
+                if not _is_relevant_lead(title, snippet, raw_text, target_url):
+                    return None
+                return {
                     "company_name": title[:120] or urlparse(target_url).netloc,
                     "contact_name": "",
                     "phone": page_info["phone"],
@@ -656,7 +647,12 @@ async def scrape_target_leads(
                     "state": state,
                     "raw_scrape_text": raw_text[:3000],
                 }
-            )
+
+        results = await asyncio.gather(
+            *[_process_candidate(u, t, s) for u, t, s in candidates[:max_results]],
+            return_exceptions=True,
+        )
+        leads = [r for r in results if isinstance(r, dict)]
 
     return leads
 
