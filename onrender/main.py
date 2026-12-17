@@ -38,6 +38,7 @@ logger = logging.getLogger("onrender_worker")
 
 _cycle_lock = asyncio.Lock()
 _auto_task: asyncio.Task[None] | None = None
+_sent_emails_session: set[str] = set()
 _agent_state: dict[str, Any] = {
     "status": "Starting...",
     "last_query": "",
@@ -149,33 +150,29 @@ async def _run_one_iteration() -> dict[str, Any]:
         try:
             outreach_leads = (await _hostinger_get(client, "get_pending_leads", "&mode=outreach")).get("leads", [])
             for lead in outreach_leads:
-                if not lead.get("email"):
+                lead_email = (lead.get("email") or "").strip().lower()
+                if not lead_email or lead_email in _sent_emails_session:
                     continue
                 step = int(lead.get("followup_step") or 0)
                 draft = await groq_client.draft_outreach(lead, step)
                 sent_ok = False
                 try:
                     sent_ok = await asyncio.to_thread(
-                        _send_smtp_email, lead["email"], draft["subject"], draft["body"]
+                        _send_smtp_email, lead_email, draft["subject"], draft["body"]
                     )
                 except Exception as exc:
                     logger.warning("SMTP send failed: %s", exc)
 
                 if sent_ok:
-                    next_step = step + 1
-                    next_followup = (
-                        (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
-                        if next_step < 3
-                        else None
-                    )
+                    _sent_emails_session.add(lead_email)
                     await _hostinger_post(
                         client,
                         "update_lead",
                         {
                             "id": lead["id"],
                             "status": "contacted",
-                            "followup_step": next_step,
-                            "next_followup_at": next_followup,
+                            "followup_step": step + 1,
+                            "next_followup_at": None,
                             "message": {
                                 "channel": "email",
                                 "direction": "outbound",
