@@ -7,8 +7,8 @@
 
 declare(strict_types=1);
 
-define('API_KEY', 'replace-with-a-strong-random-secret');
-define('ADMIN_PASSWORD', 'change-this-admin-password');
+define('API_KEY', 'allways-cron-94827');
+define('ADMIN_PASSWORD', 'fonestand@2026');
 define('DB_PATH', __DIR__ . '/database.sqlite');
 
 // Authenticated Hostinger SMTP (prevents Spam)

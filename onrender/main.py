@@ -69,7 +69,66 @@ _agent_state: dict[str, Any] = {
     "total_sent": 0,
     "total_replies": 0,
     "last_error": "",
+    "sent_logs": [],
 }
+
+
+OFFER_HTML_TEMPLATE = """<!DOCTYPE html>
+<html><body style="margin:0;padding:24px 10px;background:#f3f4f6;font-family:Arial,sans-serif;color:#111827;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center">
+<table role="presentation" width="620" cellspacing="0" cellpadding="0" style="max-width:620px;width:100%;">
+  <tr><td style="padding-bottom:12px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border-radius:18px;border:1px solid #e5e7eb;">
+      <tr><td style="padding:26px;">
+        <span style="display:inline-block;background:#fef2f2;color:#dc2626;font-size:11px;font-weight:bold;padding:5px 12px;border-radius:999px;border:1px solid #fecaca;">ALLWAYS CREATIVE &bull; INDIAN MANUFACTURER</span>
+        <h1 style="margin:14px 0 8px;font-size:26px;line-height:1.2;color:#111827;">Heavy-Duty Scissor-Lift<br/>Height Adjustable Table</h1>
+        <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#4b5563;">Factory-direct ergonomic &amp; multipurpose height adjustable table. <strong>&#8377;1,599/unit + 18% GST (MOQ 5 pcs)</strong>.</p>
+        <a href="https://fonestand.com/hostinger/products/height-adjustable-table.php" style="display:inline-block;background:#dc2626;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:11px 22px;border-radius:10px;margin-right:8px;">View Product &rarr;</a>
+        <a href="mailto:merichair.com@gmail.com?subject=Quotation%20Request%20-%20Height%20Adjustable%20Table" style="display:inline-block;background:#111827;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:11px 20px;border-radius:10px;">Get Factory Quote</a>
+      </td></tr>
+    </table>
+  </td></tr>
+  <tr><td style="padding-bottom:12px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
+      <td width="58%" valign="top" style="padding-right:6px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
+          <tr><td><img src="https://fonestand.com/hostinger/products/images/table-1.jpg" alt="Height Adjustable Table" width="350" style="display:block;width:100%;height:245px;object-fit:cover;" /></td></tr>
+        </table>
+      </td>
+      <td width="42%" valign="top" style="padding-left:6px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#111827;border-radius:18px;color:#fff;margin-bottom:12px;">
+          <tr><td style="padding:18px;"><div style="font-size:11px;color:#fca5a5;font-weight:bold;">B2B READY</div><div style="font-size:20px;font-weight:bold;margin:6px 0;">18% GST</div><div style="font-size:12px;color:#d1d5db;">Proper GST invoice + MOQ 5 pcs.</div></td></tr>
+        </table>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fef2f2;border-radius:18px;border:1px solid #fecaca;">
+          <tr><td style="padding:18px;"><div style="font-size:11px;color:#dc2626;font-weight:bold;">LOGISTICS</div><div style="font-size:18px;font-weight:bold;color:#111827;margin:6px 0;">Pan-India</div><div style="font-size:12px;color:#4b5563;">Safe flat-pack dispatch.</div></td></tr>
+        </table>
+      </td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="padding-bottom:12px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
+      <td width="50%" valign="top" style="padding-right:6px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
+          <tr><td><img src="https://fonestand.com/hostinger/products/images/table-2.jpg" alt="Side View" width="300" style="display:block;width:100%;height:175px;object-fit:cover;" /></td></tr>
+          <tr><td style="padding:14px 16px;"><div style="font-size:13px;font-weight:bold;">Compact &amp; Portable</div><div style="font-size:12px;color:#6b7280;margin-top:3px;">Ideal for homes, clinics &amp; offices.</div></td></tr>
+        </table>
+      </td>
+      <td width="50%" valign="top" style="padding-left:6px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
+          <tr><td><img src="https://fonestand.com/hostinger/products/images/table-3.jpg" alt="Frame Detail" width="300" style="display:block;width:100%;height:175px;object-fit:cover;" /></td></tr>
+          <tr><td style="padding:14px 16px;"><div style="font-size:13px;font-weight:bold;">Reinforced Steel Frame</div><div style="font-size:12px;color:#6b7280;margin-top:3px;">Precision-riveted scissor mechanism.</div></td></tr>
+        </table>
+      </td>
+    </tr></table>
+  </td></tr>
+</table></td></tr></table></body></html>"""
+
+OFFER_TEXT_TEMPLATE = (
+    "Allways Creative — Heavy-Duty Scissor-Lift Height Adjustable Table\n"
+    "Factory Price: Rs. 1,599/unit + 18% GST (MOQ 5 pcs) | Pan-India Dispatch\n"
+    "View Product & Request Quote: https://fonestand.com/hostinger/products/height-adjustable-table.php\n"
+    "Email: merichair.com@gmail.com"
+)
 
 
 async def _run_one_iteration() -> dict[str, Any]:
@@ -202,11 +261,12 @@ async def _run_one_iteration() -> dict[str, Any]:
                 if not lead_email or lead_email in _sent_emails_session:
                     continue
                 step = int(lead.get("followup_step") or 0)
-                draft = await groq_client.draft_outreach(lead, step)
+                company_name = (lead.get("company_name") or "Partner").strip()
+                subject = f"Allways Creative — Height Adjustable Table Offer for {company_name} (₹1,599 + GST)"
                 sent_ok = False
                 try:
                     sent_ok = await asyncio.to_thread(
-                        _send_smtp_email, lead_email, draft["subject"], draft["body"]
+                        _send_smtp_email, lead_email, subject, OFFER_TEXT_TEMPLATE, OFFER_HTML_TEMPLATE
                     )
                 except Exception as exc:
                     logger.warning("SMTP send failed: %s", exc)
@@ -224,12 +284,15 @@ async def _run_one_iteration() -> dict[str, Any]:
                             "message": {
                                 "channel": "email",
                                 "direction": "outbound",
-                                "content": f"Subject: {draft['subject']}\n\n{draft['body']}",
+                                "content": f"Subject: {subject}\n\n{OFFER_TEXT_TEMPLATE}",
                             },
                         },
                     )
                     summary["sent"] += 1
                     _agent_state["total_sent"] += 1
+                    ist_time = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %I:%M:%S %p IST")
+                    _agent_state["sent_logs"].insert(0, {"time": ist_time, "email": lead_email, "company": company_name})
+                    _agent_state["sent_logs"] = _agent_state["sent_logs"][:20]
                     # Rate limit: 1 email = 1 minute
                     await asyncio.sleep(60)
         except Exception as exc:
@@ -467,6 +530,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <p id="testEmailMsg" class="text-xs text-slate-400"></p>
     </section>
 
+    <!-- Email Sent Timing Log -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <h2 class="text-base font-semibold text-white">Email Sent Log (IST)</h2>
+      <div id="sentLogs" class="space-y-1.5 max-h-52 overflow-y-auto font-mono text-xs text-slate-300">
+        <div class="text-slate-500">No emails sent yet in this session.</div>
+      </div>
+    </section>
+
     <section id="errorsBox" class="hidden bg-rose-950/40 border border-rose-800/60 rounded-xl p-4 space-y-1">
       <h3 class="text-xs font-semibold text-rose-300 uppercase">Last Error</h3>
       <p id="errorsText" class="text-xs text-rose-200"></p>
@@ -511,6 +582,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         document.getElementById('resQualified').textContent = ag.total_qualified ?? 0;
         document.getElementById('resSent').textContent = ag.total_sent ?? 0;
         document.getElementById('resReplies').textContent = ag.total_replies ?? 0;
+        const logs = ag.sent_logs || [];
+        if (logs.length) {
+          document.getElementById('sentLogs').innerHTML = logs.map(l =>
+            `<div><span class="text-slate-500">[${l.time}]</span> <span class="text-emerald-400">${l.email}</span> <span class="text-slate-400">(${l.company})</span></div>`
+          ).join('');
+        }
         const errBox = document.getElementById('errorsBox');
         if (ag.last_error) {
           errBox.classList.remove('hidden');
@@ -566,63 +643,13 @@ async def send_test_newsletter(
 ) -> JSONResponse:
     """Send a sample HTML newsletter for Height Adjustable Tables to test email delivery."""
 
-    html_sample = """<!DOCTYPE html>
-<html><body style="margin:0;padding:24px 10px;background:#f3f4f6;font-family:Arial,sans-serif;color:#111827;">
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center">
-<table role="presentation" width="620" cellspacing="0" cellpadding="0" style="max-width:620px;width:100%;">
-  <tr><td style="padding-bottom:12px;">
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ffffff;border-radius:18px;border:1px solid #e5e7eb;">
-      <tr><td style="padding:26px;">
-        <span style="display:inline-block;background:#fef2f2;color:#dc2626;font-size:11px;font-weight:bold;padding:5px 12px;border-radius:999px;border:1px solid #fecaca;">ALLWAYS CREATIVE &bull; INDIAN MANUFACTURER</span>
-        <h1 style="margin:14px 0 8px;font-size:26px;line-height:1.2;color:#111827;">Heavy-Duty Scissor-Lift<br/>Height Adjustable Table</h1>
-        <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#4b5563;">Factory-direct ergonomic &amp; multipurpose height adjustable table. <strong>&#8377;1,599/unit + 18% GST (MOQ 5 pcs)</strong>.</p>
-        <a href="https://fonestand.com/hostinger/products/height-adjustable-table.php" style="display:inline-block;background:#dc2626;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:11px 22px;border-radius:10px;margin-right:8px;">View Product &rarr;</a>
-        <a href="mailto:merichair.com@gmail.com?subject=Quotation%20Request%20-%20Height%20Adjustable%20Table" style="display:inline-block;background:#111827;color:#fff;text-decoration:none;font-weight:bold;font-size:13px;padding:11px 20px;border-radius:10px;">Get Factory Quote</a>
-      </td></tr>
-    </table>
-  </td></tr>
-  <tr><td style="padding-bottom:12px;">
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
-      <td width="58%" valign="top" style="padding-right:6px;">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
-          <tr><td><img src="https://fonestand.com/hostinger/products/images/table-1.jpg" alt="Height Adjustable Table" width="350" style="display:block;width:100%;height:245px;object-fit:cover;" /></td></tr>
-        </table>
-      </td>
-      <td width="42%" valign="top" style="padding-left:6px;">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#111827;border-radius:18px;color:#fff;margin-bottom:12px;">
-          <tr><td style="padding:18px;"><div style="font-size:11px;color:#fca5a5;font-weight:bold;">B2B READY</div><div style="font-size:20px;font-weight:bold;margin:6px 0;">18% GST</div><div style="font-size:12px;color:#d1d5db;">Proper GST invoice + MOQ 5 pcs.</div></td></tr>
-        </table>
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fef2f2;border-radius:18px;border:1px solid #fecaca;">
-          <tr><td style="padding:18px;"><div style="font-size:11px;color:#dc2626;font-weight:bold;">LOGISTICS</div><div style="font-size:18px;font-weight:bold;color:#111827;margin:6px 0;">Pan-India</div><div style="font-size:12px;color:#4b5563;">Safe flat-pack dispatch.</div></td></tr>
-        </table>
-      </td>
-    </tr></table>
-  </td></tr>
-  <tr><td style="padding-bottom:12px;">
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
-      <td width="50%" valign="top" style="padding-right:6px;">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
-          <tr><td><img src="https://fonestand.com/hostinger/products/images/table-2.jpg" alt="Side View" width="300" style="display:block;width:100%;height:175px;object-fit:cover;" /></td></tr>
-          <tr><td style="padding:14px 16px;"><div style="font-size:13px;font-weight:bold;">Compact &amp; Portable</div><div style="font-size:12px;color:#6b7280;margin-top:3px;">Ideal for homes, clinics &amp; offices.</div></td></tr>
-        </table>
-      </td>
-      <td width="50%" valign="top" style="padding-left:6px;">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fff;border-radius:18px;border:1px solid #e5e7eb;overflow:hidden;">
-          <tr><td><img src="https://fonestand.com/hostinger/products/images/table-3.jpg" alt="Frame Detail" width="300" style="display:block;width:100%;height:175px;object-fit:cover;" /></td></tr>
-          <tr><td style="padding:14px 16px;"><div style="font-size:13px;font-weight:bold;">Reinforced Steel Frame</div><div style="font-size:12px;color:#6b7280;margin-top:3px;">Precision-riveted scissor mechanism.</div></td></tr>
-        </table>
-      </td>
-    </tr></table>
-  </td></tr>
-</table></td></tr></table></body></html>"""
-
     try:
         ok = await asyncio.to_thread(
             _send_smtp_email,
             to,
             "Allways Creative — Height Adjustable Tables (Factory-Direct B2B)",
-            "Allways Creative Height Adjustable Tables: Scissor-Lift Height Adjustable Table (₹1,599/unit + 18% GST, MOQ 5 pcs). Reply for factory-direct pricing.",
-            html_sample,
+            OFFER_TEXT_TEMPLATE,
+            OFFER_HTML_TEMPLATE,
         )
     except Exception as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
