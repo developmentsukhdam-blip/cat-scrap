@@ -12,6 +12,7 @@ import logging
 import os
 import smtplib
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -26,7 +27,13 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 import groq_client
-from scraper import fetch_website_text, generate_probabilistic_query, scrape_target_leads
+from scraper import (
+    autonomous_ai_scrape,
+    fetch_website_text,
+    generate_probabilistic_query,
+    get_last_search_error,
+    scrape_target_leads,
+)
 
 load_dotenv()
 
@@ -35,6 +42,21 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("onrender_worker")
+
+_bot_logs: deque[str] = deque(maxlen=40)
+
+
+class _MemoryLogHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            _bot_logs.append(self.format(record))
+        except Exception:
+            pass
+
+
+_mem_handler = _MemoryLogHandler()
+_mem_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s", "%H:%M:%S"))
+logging.getLogger().addHandler(_mem_handler)
 
 _cycle_lock = asyncio.Lock()
 _auto_task: asyncio.Task[None] | None = None
@@ -55,6 +77,21 @@ async def _run_one_iteration() -> dict[str, Any]:
     summary: dict[str, Any] = {"scraped": 0, "qualified": 0, "sent": 0, "replies": 0, "errors": []}
 
     async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        # -1. Pre-flight check: verify Render <-> Hostinger API connection
+        try:
+            ping_res = await _hostinger_get(client, "")
+            if not ping_res.get("ok"):
+                msg = f"Hostinger API ping failed: {ping_res}"
+                logger.warning(msg)
+                summary["errors"].append(msg)
+                return summary
+            logger.info("Hostinger API connection OK")
+        except Exception as exc:
+            msg = f"Hostinger connection check failed: {exc}"
+            logger.warning(msg)
+            summary["errors"].append(msg)
+            return summary
+
         # 0. Check IMAP inbox for buyer replies
         try:
             unread = await asyncio.to_thread(_fetch_unread_imap_replies, 5)
@@ -104,12 +141,20 @@ async def _run_one_iteration() -> dict[str, Any]:
                 state=target["state"],
                 keyword=target["keyword"],
                 max_results=10,
+                hostinger_url=_hostinger_base_url(),
             )
+            logger.info("Scrape query=%r -> found=%d", target["keyword"], len(scraped))
             if scraped:
                 push_res = await _hostinger_post(client, "push_leads", {"leads": scraped})
                 ins = int(push_res.get("inserted", 0))
+                skipped = int(push_res.get("skipped", 0))
+                logger.info("push_leads inserted=%d skipped=%d", ins, skipped)
                 summary["scraped"] = ins
                 _agent_state["total_scraped"] += ins
+            else:
+                search_err = get_last_search_error()
+                if search_err:
+                    summary["errors"].append(f"search: {search_err}")
         except Exception as exc:
             logger.warning("Target scrape step error: %s", exc)
             summary["errors"].append(f"scrape: {exc}")
@@ -118,30 +163,33 @@ async def _run_one_iteration() -> dict[str, Any]:
         try:
             pending = (await _hostinger_get(client, "get_pending_leads", "&mode=qualify")).get("leads", [])
             for lead in pending:
-                if len((lead.get("raw_scrape_text") or "")) < 100 and lead.get("website"):
-                    info = await fetch_website_text(client, lead["website"])
-                    lead["raw_scrape_text"] = info["raw_scrape_text"]
+                try:
+                    if len((lead.get("raw_scrape_text") or "")) < 100 and lead.get("website"):
+                        info = await fetch_website_text(client, lead["website"])
+                        lead["raw_scrape_text"] = info["raw_scrape_text"]
 
-                q = await groq_client.qualify_and_hook(lead)
-                new_status = (
-                    "qualified"
-                    if q["ai_score"] >= 6 and q["buyer_type"] != "irrelevant"
-                    else "disqualified"
-                )
-                await _hostinger_post(
-                    client,
-                    "update_lead",
-                    {
-                        "id": lead["id"],
-                        "ai_score": q["ai_score"],
-                        "buyer_type": q["buyer_type"],
-                        "custom_hook": q["custom_hook"],
-                        "status": new_status,
-                        "raw_scrape_text": lead.get("raw_scrape_text", ""),
-                    },
-                )
-                summary["qualified"] += 1
-                _agent_state["total_qualified"] += 1
+                    q = await groq_client.qualify_and_hook(lead)
+                    new_status = (
+                        "qualified"
+                        if q["ai_score"] >= 6 and q["buyer_type"] != "irrelevant"
+                        else "disqualified"
+                    )
+                    await _hostinger_post(
+                        client,
+                        "update_lead",
+                        {
+                            "id": lead["id"],
+                            "ai_score": q["ai_score"],
+                            "buyer_type": q["buyer_type"],
+                            "custom_hook": q["custom_hook"],
+                            "status": new_status,
+                            "raw_scrape_text": lead.get("raw_scrape_text", ""),
+                        },
+                    )
+                    summary["qualified"] += 1
+                    _agent_state["total_qualified"] += 1
+                except Exception as lead_exc:
+                    logger.warning("Lead %s qualification failed: %s", lead.get("id"), lead_exc)
         except Exception as exc:
             logger.warning("Qualification step error: %s", exc)
             summary["errors"].append(f"qualify: {exc}")
@@ -188,6 +236,17 @@ async def _run_one_iteration() -> dict[str, Any]:
             logger.warning("Outreach step error: %s", exc)
             summary["errors"].append(f"outreach: {exc}")
 
+        # 4. Sync persistent totals from Hostinger SQLite
+        try:
+            stats = await _hostinger_get(client, "get_stats")
+            if stats.get("ok"):
+                _agent_state["total_scraped"] = int(stats.get("total", _agent_state["total_scraped"]))
+                _agent_state["total_qualified"] = int(stats.get("qualified", _agent_state["total_qualified"]))
+                _agent_state["total_sent"] = int(stats.get("sent", _agent_state["total_sent"]))
+                _agent_state["total_replies"] = int(stats.get("replied", _agent_state["total_replies"]))
+        except Exception:
+            pass
+
     return summary
 
 
@@ -198,9 +257,11 @@ async def auto_sales_loop() -> None:
         try:
             _agent_state["status"] = "Running"
             _agent_state["last_error"] = ""
-            res = await _run_one_iteration()
-            if res["errors"]:
-                _agent_state["last_error"] = " | ".join(res["errors"])
+            if not _cycle_lock.locked():
+                async with _cycle_lock:
+                    res = await _run_one_iteration()
+                    if res["errors"]:
+                        _agent_state["last_error"] = " | ".join(res["errors"])
             await asyncio.sleep(30)
         except asyncio.CancelledError:
             break
@@ -223,17 +284,19 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Outbound AI Sales Agent Worker", version="2.0.0", lifespan=lifespan)
 
 
+DEFAULT_HOSTINGER_API_URL = "https://fonestand.com/public/hostinger/api.php"
+
+
+def _hostinger_base_url() -> str:
+    return os.getenv("HOSTINGER_API_URL", "").strip() or DEFAULT_HOSTINGER_API_URL
+
+
 def _hostinger_headers() -> dict[str, str]:
-    return {
-        "X-API-KEY": os.getenv("HOSTINGER_API_KEY", "").strip(),
-        "Content-Type": "application/json",
-    }
+    return {"Content-Type": "application/json"}
 
 
 def _hostinger_url(action: str, extra: str = "") -> str:
-    base = os.getenv("HOSTINGER_API_URL", "").strip()
-    if not base:
-        raise RuntimeError("HOSTINGER_API_URL is not configured")
+    base = _hostinger_base_url()
     sep = "&" if "?" in base else "?"
     return f"{base}{sep}action={action}{extra}"
 
@@ -256,44 +319,17 @@ async def _hostinger_post(client: httpx.AsyncClient, action: str, payload: Any) 
 
 
 def _send_smtp_email(to_email: str, subject: str, body: str, html_body: str = "") -> bool:
-    host = os.getenv("SMTP_HOST", "").strip()
-    user = os.getenv("SMTP_USER", "").strip()
-    password = os.getenv("SMTP_PASS", "").strip()
-    port = int(os.getenv("SMTP_PORT", "587") or 587)
-    sender = os.getenv("SMTP_FROM", user).strip() or user
-
-    if not (host and user and password and to_email):
+    """Delegate all SMTP sending to Hostinger api.php to save memory on Render."""
+    if not to_email:
         return False
-
-    msg = EmailMessage()
-    msg["From"] = sender
-    msg["To"] = to_email
-    msg["Subject"] = subject
-    msg.set_content(body)
-    if html_body:
-        msg.add_alternative(html_body, subtype="html")
-
-    try:
-        with smtplib.SMTP(host, port, timeout=8) as server:
-            server.starttls()
-            server.login(user, password)
-            server.send_message(msg)
-        return True
-    except OSError:
-        # Render Free Tier blocks outbound SMTP ports (25/465/587); relay via Hostinger HTTPS API
-        base = os.getenv("HOSTINGER_API_URL", "").strip()
-        api_key = os.getenv("HOSTINGER_API_KEY", "").strip()
-        if not (base and api_key):
-            raise
-        sep = "&" if "?" in base else "?"
-        resp = httpx.post(
-            f"{base}{sep}action=send_email",
-            headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-            json={"to": to_email, "subject": subject, "body": body, "html_body": html_body},
-            timeout=15.0,
-        )
-        resp.raise_for_status()
-        return bool(resp.json().get("ok"))
+    resp = httpx.post(
+        _hostinger_url("send_email"),
+        headers={"Content-Type": "application/json"},
+        json={"to": to_email, "subject": subject, "body": body, "html_body": html_body},
+        timeout=15.0,
+    )
+    resp.raise_for_status()
+    return bool(resp.json().get("ok"))
 
 
 def _fetch_unread_imap_replies(limit: int = 5) -> list[dict[str, str]]:
@@ -435,6 +471,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <h3 class="text-xs font-semibold text-rose-300 uppercase">Last Error</h3>
       <p id="errorsText" class="text-xs text-rose-200"></p>
     </section>
+
+    <section class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
+      <div class="flex items-center justify-between">
+        <h3 class="text-xs font-semibold text-slate-300 uppercase">Live Bot Terminal</h3>
+        <span class="text-[11px] text-slate-500">Auto-refreshes every 5s</span>
+      </div>
+      <pre id="botTerminal" class="font-mono text-[11px] leading-relaxed text-emerald-300 max-h-48 overflow-y-auto whitespace-pre-wrap break-words">Loading logs...</pre>
+    </section>
   </div>
 
   <script>
@@ -474,6 +518,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         } else {
           errBox.classList.add('hidden');
         }
+        const term = document.getElementById('botTerminal');
+        if (term && Array.isArray(data.logs)) {
+          term.textContent = data.logs.length ? data.logs.join('\\n') : 'Waiting for bot activity...';
+          term.scrollTop = term.scrollHeight;
+        }
       } catch {}
     }
 
@@ -488,9 +537,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 @app.get("/", response_class=HTMLResponse)
 async def root() -> HTMLResponse:
     """User-friendly Render worker control UI."""
-    has_hostinger = bool(os.getenv("HOSTINGER_API_URL", "").strip() and os.getenv("HOSTINGER_API_KEY", "").strip())
+    has_hostinger = bool(_hostinger_base_url())
     has_groq = bool(os.getenv("GROQ_API_KEY", "").strip())
-    has_smtp = bool(os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASS", "").strip())
+    has_smtp = bool((os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASS", "").strip()) or has_hostinger)
 
     html = (
         DASHBOARD_HTML
@@ -508,7 +557,7 @@ async def root() -> HTMLResponse:
 async def health() -> JSONResponse:
     """Fast 200 OK health check for Render + live auto-agent state."""
     ram_mb = round(psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024), 1)
-    return JSONResponse({"status": "ok", "ram_mb": ram_mb, "agent": _agent_state})
+    return JSONResponse({"status": "ok", "ram_mb": ram_mb, "agent": _agent_state, "logs": list(_bot_logs)})
 
 
 @app.get("/send-test-newsletter")
@@ -648,10 +697,15 @@ async def run_cycle() -> JSONResponse:
                         state=target.get("state", ""),
                         keyword=target.get("keyword", ""),
                         max_results=10,
+                        hostinger_url=_hostinger_base_url(),
                     )
                     if scraped:
                         push_res = await _hostinger_post(client, "push_leads", {"leads": scraped})
                         summary["scraped"] = push_res.get("inserted", 0)
+                    else:
+                        search_err = get_last_search_error()
+                        if search_err:
+                            summary["errors"].append(f"search: {search_err}")
             except Exception as exc:
                 logger.warning("Target scrape step error: %s", exc)
                 summary["errors"].append(f"scrape: {exc}")
@@ -663,29 +717,32 @@ async def run_cycle() -> JSONResponse:
                     for lead in pending:
                         if time.monotonic() - started > 20.0:
                             break
-                        if len((lead.get("raw_scrape_text") or "")) < 100 and lead.get("website"):
-                            info = await fetch_website_text(client, lead["website"])
-                            lead["raw_scrape_text"] = info["raw_scrape_text"]
+                        try:
+                            if len((lead.get("raw_scrape_text") or "")) < 100 and lead.get("website"):
+                                info = await fetch_website_text(client, lead["website"])
+                                lead["raw_scrape_text"] = info["raw_scrape_text"]
 
-                        q = await groq_client.qualify_and_hook(lead)
-                        new_status = (
-                            "qualified"
-                            if q["ai_score"] >= 6 and q["buyer_type"] != "irrelevant"
-                            else "disqualified"
-                        )
-                        await _hostinger_post(
-                            client,
-                            "update_lead",
-                            {
-                                "id": lead["id"],
-                                "ai_score": q["ai_score"],
-                                "buyer_type": q["buyer_type"],
-                                "custom_hook": q["custom_hook"],
-                                "status": new_status,
-                                "raw_scrape_text": lead.get("raw_scrape_text", ""),
-                            },
-                        )
-                        summary["qualified"] += 1
+                            q = await groq_client.qualify_and_hook(lead)
+                            new_status = (
+                                "qualified"
+                                if q["ai_score"] >= 6 and q["buyer_type"] != "irrelevant"
+                                else "disqualified"
+                            )
+                            await _hostinger_post(
+                                client,
+                                "update_lead",
+                                {
+                                    "id": lead["id"],
+                                    "ai_score": q["ai_score"],
+                                    "buyer_type": q["buyer_type"],
+                                    "custom_hook": q["custom_hook"],
+                                    "status": new_status,
+                                    "raw_scrape_text": lead.get("raw_scrape_text", ""),
+                                },
+                            )
+                            summary["qualified"] += 1
+                        except Exception as lead_exc:
+                            logger.warning("Lead %s qualification failed: %s", lead.get("id"), lead_exc)
                 except Exception as exc:
                     logger.warning("Qualification step error: %s", exc)
                     summary["errors"].append(f"qualify: {exc}")
@@ -697,41 +754,43 @@ async def run_cycle() -> JSONResponse:
                     for lead in outreach_leads:
                         if time.monotonic() - started > 24.0:
                             break
+                        if not lead.get("email"):
+                            continue
                         step = int(lead.get("followup_step") or 0)
                         draft = await groq_client.draft_outreach(lead, step)
                         channel = "email"
                         sent_ok = False
 
-                        if lead.get("email"):
-                            try:
-                                await asyncio.to_thread(
-                                    _send_smtp_email, lead["email"], draft["subject"], draft["body"]
-                                )
-                            except Exception as exc:
-                                logger.warning("SMTP send failed: %s", exc)
+                        try:
+                            sent_ok = await asyncio.to_thread(
+                                _send_smtp_email, lead["email"], draft["subject"], draft["body"]
+                            )
+                        except Exception as exc:
+                            logger.warning("SMTP send failed: %s", exc)
 
-                        next_step = step + 1
-                        next_followup = (
-                            (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
-                            if next_step < 3
-                            else None
-                        )
-                        await _hostinger_post(
-                            client,
-                            "update_lead",
-                            {
-                                "id": lead["id"],
-                                "status": "contacted",
-                                "followup_step": next_step,
-                                "next_followup_at": next_followup,
-                                "message": {
-                                    "channel": channel,
-                                    "direction": "outbound",
-                                    "content": f"Subject: {draft['subject']}\n\n{draft['body']}",
+                        if sent_ok:
+                            next_step = step + 1
+                            next_followup = (
+                                (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
+                                if next_step < 3
+                                else None
+                            )
+                            await _hostinger_post(
+                                client,
+                                "update_lead",
+                                {
+                                    "id": lead["id"],
+                                    "status": "contacted",
+                                    "followup_step": next_step,
+                                    "next_followup_at": next_followup,
+                                    "message": {
+                                        "channel": channel,
+                                        "direction": "outbound",
+                                        "content": f"Subject: {draft['subject']}\n\n{draft['body']}",
+                                    },
                                 },
-                            },
-                        )
-                        summary["sent"] += 1
+                            )
+                            summary["sent"] += 1
                 except Exception as exc:
                     logger.warning("Outreach step error: %s", exc)
                     summary["errors"].append(f"outreach: {exc}")
@@ -786,3 +845,28 @@ async def webhook_reply(payload: InboundReplyPayload) -> JSONResponse:
             },
         )
         return JSONResponse({"ok": True, "lead_id": lead["id"], "reply": reply})
+
+
+class ScrapeRequest(BaseModel):
+    url: str
+    instruction: str
+    max_pages: int = 3
+
+
+@app.post("/api/scrape")
+async def api_scrape(req: ScrapeRequest) -> JSONResponse:
+    """Autonomous AI web scraper using Lightpanda CDP + Playwright + Groq LLM."""
+    if not req.url.strip().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="url must start with http:// or https://")
+    if not req.instruction.strip():
+        raise HTTPException(status_code=400, detail="instruction is required")
+    try:
+        result = await autonomous_ai_scrape(
+            start_url=req.url.strip(),
+            instruction=req.instruction.strip(),
+            max_pages=req.max_pages,
+        )
+        return JSONResponse(result)
+    except Exception as exc:
+        logger.exception("Autonomous scrape failed for %s", req.url)
+        raise HTTPException(status_code=500, detail=str(exc))

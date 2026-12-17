@@ -116,7 +116,11 @@ async def _chat_json(system_prompt: str, user_prompt: str) -> dict[str, Any]:
                 if resp.status_code >= 400:
                     raise RuntimeError(f"Groq HTTP {resp.status_code}: {resp.text[:200]}")
 
-                content = resp.json()["choices"][0]["message"]["content"]
+                content = resp.json()["choices"][0]["message"]["content"].strip()
+                if content.startswith("```"):
+                    content = content.strip("`")
+                    if content.startswith("json"):
+                        content = content[4:].lstrip()
                 return json.loads(content)
 
         raise RuntimeError("Groq API rate-limited after retries")
@@ -141,7 +145,11 @@ async def qualify_and_hook(lead_data: dict[str, Any]) -> dict[str, Any]:
         f"Scraped Info: {lead_data.get('raw_scrape_text', '')}"
     )
     res = await _chat_json(system, user)
-    score = max(1, min(10, int(res.get("ai_score", 1))))
+    try:
+        raw_score = int(round(float(res.get("ai_score") or 1)))
+    except (TypeError, ValueError):
+        raw_score = 1
+    score = max(1, min(10, raw_score))
     btype = str(res.get("buyer_type", "irrelevant")).lower()
     if btype not in ("dealer", "oem", "retailer", "irrelevant"):
         btype = "irrelevant"
@@ -205,4 +213,42 @@ async def generate_reply(
     return {
         "subject": str(res.get("subject", f"Re: {lead_data.get('company_name')} inquiry")).strip(),
         "body": str(res.get("body", "")).strip(),
+    }
+
+
+async def extract_structured_data(
+    cleaned_text: str,
+    instruction: str,
+    current_url: str,
+) -> dict[str, Any]:
+    """
+    Autonomous AI web extraction: given cleaned page text with [LINK: href] markers
+    and a plain-English instruction, return strict JSON with 'items' (list of dicts)
+    and 'next_page_url' (string or null).
+    """
+    system = (
+        "You are an autonomous web data extraction engine. "
+        "Extract structured data from the provided webpage text according to the user's instruction. "
+        "Links are annotated inline as [LINK: url]. "
+        "Return strict JSON with exactly two keys:\n"
+        '1. "items": a JSON array of objects matching the requested fields (empty array [] if none found).\n'
+        '2. "next_page_url": the URL string (from a [LINK: ...] marker) for the "Next" / pagination page if present, or null if there is no next page.'
+    )
+    user = (
+        f"Current URL: {current_url}\n"
+        f"Extraction Instruction: {instruction}\n\n"
+        f"Webpage Content:\n{cleaned_text}"
+    )
+    res = await _chat_json(system, user)
+    items = res.get("items")
+    if not isinstance(items, list):
+        items = []
+    next_url = res.get("next_page_url")
+    if not isinstance(next_url, str) or not next_url.strip() or next_url.strip().lower() == "null":
+        next_url = None
+    else:
+        next_url = next_url.strip()
+    return {
+        "items": items,
+        "next_page_url": next_url,
     }
