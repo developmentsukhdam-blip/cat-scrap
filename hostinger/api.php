@@ -132,10 +132,11 @@ switch ($action) {
             $stmt = $pdo->query(
                 'SELECT * FROM leads
                  WHERE status = "qualified"
-                    OR (status = "contacted"
-                        AND next_followup_at IS NOT NULL
-                        AND next_followup_at <= CURRENT_TIMESTAMP
-                        AND followup_step < 3)
+                   AND email != ""
+                   AND LOWER(email) NOT IN (
+                       SELECT LOWER(email) FROM leads
+                       WHERE status IN ("contacted", "replied", "closed") AND email != ""
+                   )
                  ORDER BY id ASC
                  LIMIT 5'
             );
